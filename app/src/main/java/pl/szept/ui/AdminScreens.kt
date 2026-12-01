@@ -115,6 +115,58 @@ private fun RecipientPicker(selectedChats: MutableList<String>, extra: MutableLi
     Text(tr("Odbiorcy: ") + plural(count, tr("osoba"), tr("osoby"), tr("osób")), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
 }
 
+/**
+ * Łatki aktualizacji: wersje zachowane w tym telefonie, od których powstaną łatki, przełącznik
+ * i dodawanie starszej wersji z pliku (np. pobranej z wydań na GitHubie).
+ */
+@Composable
+private fun DeltaSection() {
+    val ctx = LocalContext.current
+    val core = App.core
+    val scope = rememberCoroutineScope()
+    var on by remember { mutableStateOf(core.deltaEnabled) }
+    var kept by remember { mutableStateOf(core.keptReleases()) }
+    var adding by remember { mutableStateOf(false) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        adding = true
+        scope.launch {
+            try {
+                val v = withContext(Dispatchers.IO) {
+                    val tmp = File(ctx.cacheDir, "old_${System.nanoTime()}.apk")
+                    try {
+                        (ctx.contentResolver.openInputStream(uri) ?: throw Exception(tr("Nie można odczytać pliku"))).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                        core.adminAddRelease(tmp)
+                    } finally { tmp.delete() }
+                }
+                kept = core.keptReleases()
+                toast(ctx, tr("Dodano wersję {0} — łatki będą robione także od niej", v))
+            } catch (e: Exception) { toast(ctx, e.message ?: tr("Nie udało się")) } finally { adding = false }
+        }
+    }
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { on = !on; core.deltaEnabled = on }) {
+                Checkbox(on, { on = it; core.deltaEnabled = it })
+                Text(tr("Łatki (mniejsza aktualizacja)"), fontWeight = FontWeight.Medium)
+            }
+            Text(
+                tr("Kto ma jedną z poprzednich wersji, pobierze tylko zmiany zamiast całego pliku. Pełny plik idzie zawsze — dla starszych wersji i na wypadek, gdyby łatka nie pasowała."),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val older = kept.filter { it.first < BuildConfig.VERSION_CODE }
+            Text(
+                if (older.isEmpty()) tr("Brak zachowanych starszych wersji — łatek nie będzie. Od teraz ten telefon zachowuje każdą zainstalowaną wersję.")
+                else tr("Łatki od wersji: {0}", older.take(2).joinToString { Admin.versionName(it.first) }),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
+            )
+            TextButton(onClick = { pick.launch("application/vnd.android.package-archive") }, enabled = !adding) {
+                Text(if (adding) tr("Dodaję…") else tr("Dodaj starszą wersję (plik APK)…"))
+            }
+        }
+    }
+}
+
 /** Panel administratora: tylko po haśle. */
 @Composable
 fun AdminScreen(nav: Nav) {
@@ -203,14 +255,20 @@ fun AdminScreen(nav: Nav) {
                         Text(tr("Szybka wysyłka: plik idzie naraz na wszystkie przekaźniki."), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     }
+                    DeltaSection()
                     Button(onClick = {
                         scope.launch {
                             try {
-                                val n = core.adminSend(core.recipientsOf(chats, extra), text, apk, BuildConfig.VERSION_NAME)
+                                busy = true
+                                val n = withContext(Dispatchers.Default) { core.adminSend(core.recipientsOf(chats, extra), text, apk, BuildConfig.VERSION_NAME) }
                                 toast(ctx, tr("Wysyłam aktualizację do ") + plural(n, tr("osoby"), tr("osób"), tr("osób"))); text = ""
-                            } catch (e: Exception) { toast(ctx, e.message ?: tr("Nie udało się")) }
+                            } catch (e: Exception) { toast(ctx, e.message ?: tr("Nie udało się")) } finally { busy = false }
                         }
-                    }, Modifier.fillMaxWidth()) { Icon(Icons.Default.SystemUpdate, null); Spacer(Modifier.width(8.dp)); Text(tr("Wyślij aktualizację")) }
+                    }, Modifier.fillMaxWidth(), enabled = !busy) {
+                        // łatki liczą się kilka sekund — widać, że coś się dzieje
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp)) else Icon(Icons.Default.SystemUpdate, null)
+                        Spacer(Modifier.width(8.dp)); Text(if (busy) tr("Przygotowuję plik i łatki…") else tr("Wyślij aktualizację"))
+                    }
                 }
                 1 -> {
                     Text(tr("Wiadomość od oficjalnego konta „Szept” ✔. Odbiorcy nie mogą odpowiadać, a u Ciebie nie zostaje w historii."), style = MaterialTheme.typography.bodySmall)

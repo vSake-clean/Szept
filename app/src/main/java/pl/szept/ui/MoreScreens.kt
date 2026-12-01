@@ -393,7 +393,7 @@ fun MediaGalleryScreen(nav: Nav, chatId: String) {
                             leadingContent = { Icon(if (m.kind == Kind.VOICE) Icons.Default.PlayArrow else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
                             headlineContent = { Text(if (m.kind == Kind.VOICE) tr("Wiadomość głosowa · ") + formatDuration(m.media?.dur ?: 0) else m.media?.name ?: tr("Plik"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             supportingContent = { Text((if (m.mine) "Ty" else core.db.nameOf(m.sender)) + " · " + formatWhen(m.ts) + " · " + formatSize(m.media?.size ?: 0)) },
-                            modifier = Modifier.clickable(enabled = m.path != null) { m.path?.let { openFile(ctx, it, m.media?.mime ?: "") } },
+                            modifier = Modifier.clickable(enabled = m.path != null) { m.path?.let { openFile(ctx, it, m.media?.mime ?: "", m.media?.name) } },
                         )
                     }
                 }

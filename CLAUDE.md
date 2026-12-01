@@ -34,6 +34,15 @@ Z właścicielem rozmawiaj po polsku, prosto i krótko. Pytaj przed rzeczami nie
   oxtr bywa pełny („No space left on device”), wellorder bywa martwy. Wysyłka (od 3.4.2): jeden plik naraz na
   przekaźnik, okno 2–6 paczek, na „slow down” okno 1 + przerwa, po 5 skargach pauza 3 min; „banned”/pełny dysk =
   omijanie 6–24 h (`mc:<url>` w prefs) i przeniesienie części pliku. Nie przyspieszaj tego bez pomiaru.
+- Od 3.5: **łatki** (`core/Delta.kt`, rsync-podobne bloki 1 KB, nagłówek z SHA-256 starego i nowego pliku).
+  Telefon administratora trzyma kopie wydanych wersji w `files/releases/` (3 najnowsze; „Dodaj starszą wersję” w panelu).
+  Pomiar 3.4.2 → 3.4.3: łatka 4,2 MB zamiast 32 MB. Pełny plik idzie zawsze (starsze wersje, łatka nie pasuje).
+  Pomiar na plikach: `./gradlew testDebugUnitTest --tests pl.szept.DeltaTest.realApks -Dszept.oldApk=… -Dszept.newApk=…`.
+- Od 3.5: **serwery plików Blossom** (`core/Blossom.kt`; domyślne: nostr.download, blossom.data.haus, files.sovbit.host —
+  sprawdzone, że przyjmują `application/octet-stream` bez konta). Plik zaszyfrowany jak paczki, sklejone po kolei;
+  podpis wysyłki kluczem pliku (nie konta). Koperty idą, gdy plik jest na serwerze; aktualizacje zawsze czekają na paczki.
+  Gdy wszyscy odbiorcy mają 3.5+ (`apv` w statusie/profilu/wiadomościach), paczki czekają („hold”) i nie idą wcale („skip”),
+  chyba że odbiorca poprosi („mreq”). Testy Robolectric nie wysyłają na prawdziwe serwery.
 - Starsze wersje (≤ 3.3.4) pobierają bez numerów paczek — dostaną komplet tylko, gdy żaden przekaźnik nie ma więcej
   niż ~500 paczek pliku (pilnuje tego `ChunkPlan.build`). Zapasowo: link do wydań na GitHubie (`Admin.RELEASES_URL`).
 
@@ -57,10 +66,15 @@ Z właścicielem rozmawiaj po polsku, prosto i krótko. Pytaj przed rzeczami nie
   na zapytanie (relay.nostr.net 100), więc każdy przekaźnik dostaje ≤ limit paczek pliku; pobieranie pyta o numery (`#c`).
   Szybka wysyłka (`fastSendMode`: 0 auto = Wi-Fi tak / dane nie, 1 zawsze, 2 nigdy) = wszystkie przekaźniki, więcej równolegle.
 - `core/SafetyCode.kt` — kod bezpieczeństwa rozmowy (60 cyfr + QR `szept://verify`).
+- `core/Delta.kt` — łatki aktualizacji; `core/Blossom.kt` — serwery plików; `core/Net.kt` — wspólny klient HTTP i Tor (Orbot, SOCKS 9050,
+  sieć lokalna zawsze bezpośrednio; każdy nowy klient HTTP przez `Net.builder()`).
+- `core/LinkPreview.kt` — podgląd linków (pobiera nadawca, `lp` w Extra); `core/Stickers.kt` + `ui/StickerScreens.kt` — naklejki (`stk` w Extra).
 - `crypto/Crypto.kt` — secp256k1 (Schnorr BIP-340), ECDH → HKDF-SHA256 → AES-256-GCM.
 - `nostr/` — przekaźniki i zdarzenia. Koperta: kind 1059, w środku kind 14; paczki mediów: kind 4334 po 44 000 B; wygasanie 21 dni.
 - `lan/` — własny przekaźnik (port 4869) i wykrywanie w Wi-Fi (NSD).
 - `call/` — WebRTC (rozmowy 1:1 i grupowe), serwery TURN wbudowane zaszyfrowane przy budowaniu (`NetConfig.kt`).
+  Od 3.5: udostępnianie ekranu (`ScreenShare.kt` — ekran do tego samego źródła co kamera, usługa dostaje typ `mediaProjection`)
+  i obraz w obrazie (`MainActivity.setPipWanted`).
 - `data/` — baza SQLCipher (`Db.kt`, `Models.kt`).
 - `service/` — działanie w tle, powiadomienia, WorkManager.
 - `ui/` — ekrany; `ui/games/` — gry; `ui/style/` — 23 style, animacje, Liquid Glass, kreator wyglądu.

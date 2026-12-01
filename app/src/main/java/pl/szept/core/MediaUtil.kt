@@ -46,6 +46,13 @@ object MediaUtil {
 
     private fun tmp(ctx: Context, ext: String) = File(ctx.cacheDir, "out_${System.nanoTime()}.$ext")
 
+    /** Obraca obrazek z pliku tak, jak każe EXIF (zdjęcia z aparatu bywają zapisane „na boku”). */
+    fun rotateByExif(f: File, b: Bitmap): Bitmap {
+        val rot = try { ExifInterface(f.absolutePath).rotationDegrees } catch (e: Exception) { 0 }
+        if (rot == 0) return b
+        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(rot.toFloat()) }, true)
+    }
+
     fun thumbB64(bmp: Bitmap, maxSide: Int, quality: Int): String {
         val scale = maxSide.toFloat() / max(bmp.width, bmp.height)
         val t = if (scale < 1f) Bitmap.createScaledBitmap(bmp, max(1, (bmp.width * scale).roundToInt()), max(1, (bmp.height * scale).roundToInt()), true) else bmp
@@ -248,9 +255,32 @@ object MediaUtil {
         return out
     }
 
+    /**
+     * Typ pliku do otwarcia: gdy nadawca podał ogólny („application/octet-stream”, pusty albo bez ukośnika),
+     * zgadujemy go z rozszerzenia nazwy — inaczej Android nie znajdzie aplikacji do otwarcia PDF-a czy dokumentu.
+     */
+    fun mimeOf(name: String, mime: String?): String {
+        val m = mime?.trim()?.lowercase().orEmpty()
+        val generic = m.isEmpty() || m == "application/octet-stream" || m == "*/*" || m == "application/unknown" || '/' !in m
+        if (!generic) return m
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val guess = if (ext.isEmpty()) null else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: EXTRA_MIME[ext]
+        return guess ?: "application/octet-stream"
+    }
+
+    private val EXTRA_MIME = mapOf(
+        "apk" to "application/vnd.android.package-archive", "md" to "text/markdown", "kt" to "text/plain", "py" to "text/x-python",
+        "json" to "application/json", "csv" to "text/csv", "epub" to "application/epub+zip", "7z" to "application/x-7z-compressed",
+        "rar" to "application/vnd.rar", "heic" to "image/heic", "webp" to "image/webp", "opus" to "audio/ogg", "m4a" to "audio/mp4",
+    )
+
+    /** Bezpieczna nazwa pliku do zapisu albo pokazania innej aplikacji (bez „/”, „..” i znaków zakazanych w systemach plików). */
+    fun safeFileName(name: String, fallback: String = "plik"): String =
+        name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").replace("..", "_").trim().trimStart('.').take(120).ifBlank { fallback }
+
     suspend fun prepareFile(ctx: Context, uri: Uri): Core.Attachment = withContext(Dispatchers.IO) {
         val name = displayName(ctx, uri).replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
-        val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+        val mime = mimeOf(name, ctx.contentResolver.getType(uri))
         val ext = name.substringAfterLast('.', "bin")
         val f = copyToCache(ctx, uri, ext)
         if (f.length() > Core.MAX_MEDIA) { f.delete(); throw Core.SendException(tr("Plik za duży (max 16 MB)")) }
@@ -261,11 +291,14 @@ object MediaUtil {
      * Zapis zdjęcia/wideo/pliku do galerii telefonu (folder „Szept”).
      * Android 10+: MediaStore bez uprawnień; Android 8–9: wymaga zgody na zapis w pamięci.
      */
-    suspend fun saveToGallery(ctx: Context, src: File, mime: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun saveToGallery(ctx: Context, src: File, mime0: String, displayName: String? = null): Boolean = withContext(Dispatchers.IO) {
         if (!src.exists()) return@withContext false
+        val mime = mimeOf(displayName ?: src.name, mime0)
         val isVideo = mime.startsWith("video"); val isImage = mime.startsWith("image")
         val ext = src.name.substringAfterLast('.', if (isVideo) "mp4" else if (isImage) "jpg" else "bin")
-        val name = "Szept_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(java.util.Date()) + "_" + (System.nanoTime() % 1000) + "." + ext
+        // zwykły plik (dokument, archiwum…) zachowuje swoją nazwę — zdjęcia i filmy dostają datę jak z aparatu
+        val name = if (!isImage && !isVideo && !displayName.isNullOrBlank()) safeFileName(displayName)
+            else "Szept_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.ROOT).format(java.util.Date()) + "_" + (System.nanoTime() % 1000) + "." + ext
         val dirName = when { isVideo -> android.os.Environment.DIRECTORY_MOVIES; isImage -> android.os.Environment.DIRECTORY_PICTURES; else -> android.os.Environment.DIRECTORY_DOWNLOADS }
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -277,7 +310,7 @@ object MediaUtil {
                 }
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime.ifEmpty { "application/octet-stream" })
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
                     put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "$dirName/Szept")
                     put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                 }
@@ -288,7 +321,10 @@ object MediaUtil {
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(android.os.Environment.getExternalStoragePublicDirectory(dirName), tr("Szept")).apply { mkdirs() }
-                val out = File(dir, name)
+                var out = File(dir, name)
+                // ta sama nazwa już jest — „plik (1).pdf”, jak robi to Android 10+
+                var i = 1
+                while (out.exists() && i < 1000) { out = File(dir, name.substringBeforeLast('.', name) + " (${i++})" + (if ('.' in name) "." + name.substringAfterLast('.') else "")) }
                 src.copyTo(out, overwrite = true)
                 android.media.MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), arrayOf(mime), null)
             }

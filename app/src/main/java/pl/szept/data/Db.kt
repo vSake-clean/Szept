@@ -943,6 +943,14 @@ class Db(context: Context, name: String, encrypt: Boolean = false) : Schema {
         w.execSQL("UPDATE uploads SET done=? WHERE media=?", arrayOf<Any?>(u.done.toString(), media))
     }
 
+    /** Zapisuje dodatkowe dane wysyłki (np. „_b” — stan serwerów plików). */
+    @Synchronized
+    fun setUploadField(media: String, key: String, value: JSONObject) {
+        val u = upload(media) ?: return
+        u.done.put(key, value)
+        w.execSQL("UPDATE uploads SET done=? WHERE media=?", arrayOf<Any?>(u.done.toString(), media))
+    }
+
     /** Dopisuje identyfikatory wysłanych paczek (nr → id zdarzenia) — potrzebne do ich późniejszego skasowania. */
     @Synchronized
     fun mergeUploadIds(media: String, chunks: Int, add: Map<Int, String>) {
@@ -1015,6 +1023,7 @@ class Db(context: Context, name: String, encrypt: Boolean = false) : Schema {
             m.xmode == XMode.AFTER_SEND -> tr("⏱ Wiadomość znikająca")
             m.kind == Kind.TEXT && m.ex.game != null -> m.body.substringBefore(" — ")
             m.kind == Kind.TEXT -> hideSpoilers(m.body)
+            m.kind == Kind.IMAGE && m.ex.sticker -> tr("🌟 Naklejka")
             m.kind == Kind.IMAGE -> tr("📷 Zdjęcie") + if (m.body.isNotEmpty()) ": " + hideSpoilers(m.body) else ""
             m.kind == Kind.VOICE -> tr("🎤 Wiadomość głosowa")
             m.kind == Kind.VIDEO -> tr("🎬 Wideo") + if (m.body.isNotEmpty()) ": " + m.body else ""

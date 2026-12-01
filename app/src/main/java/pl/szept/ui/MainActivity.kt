@@ -59,6 +59,39 @@ class MainActivity : FragmentActivity() {
     var answerRequest by mutableStateOf(false)
     /** Dołącz do rozmowy grupowej z powiadomienia. */
     var groupJoinRequest by mutableStateOf(false)
+    /** Rozmowa w małym okienku (obraz w obrazie). */
+    var inPip by mutableStateOf(false)
+        private set
+    /** Czy wyjście z aplikacji ma zmniejszyć rozmowę do okienka (trwa rozmowa wideo). */
+    private var pipWanted = false
+
+    private fun pipSupported() = packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): android.app.PictureInPictureParams = android.app.PictureInPictureParams.Builder()
+        .setAspectRatio(android.util.Rational(9, 16))
+        .apply { if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(pipWanted); setSeamlessResizeEnabled(true) } }
+        .build()
+
+    /** Ekran rozmowy włącza/wyłącza obraz w obrazie (Android 12+ sam wchodzi w okienko przy wyjściu z aplikacji). */
+    fun setPipWanted(on: Boolean) {
+        if (pipWanted == on) return
+        pipWanted = on
+        if (!pipSupported()) return
+        try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
+        // rozmowa skończyła się w okienku — chowamy je (zamiast pokazywać w nim listę rozmów)
+        if (!on && inPip) moveTaskToBack(false)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 8–11: okienko trzeba otworzyć samemu, gdy użytkownik wychodzi z aplikacji
+        if (pipWanted && Build.VERSION.SDK_INT < 31 && pipSupported()) try { enterPictureInPictureMode(pipParams()) } catch (_: Exception) {}
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+    }
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -107,7 +140,8 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
-        if (Build.VERSION.SDK_INT < 33 && UiPrefs.hideRecents) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // w okienku rozmowy (obraz w obrazie) zasłona zrobiłaby czarny prostokąt
+        if (Build.VERSION.SDK_INT < 33 && UiPrefs.hideRecents && !pipWanted) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         super.onPause()
         vm.lastPause = SystemClock.elapsedRealtime()
     }

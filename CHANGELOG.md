@@ -2,6 +2,15 @@
 
 Każda nowa wersja dopisuje tu (i w aplikacji: Ustawienia → Co nowego) swój numer i zmiany.
 
+## 3.5
+- Aktualizacje różnicowe: kto ma już Szepta 3.5 lub nowszego, przy następnej aktualizacji pobiera tylko zmiany (łatkę) — np. ok. 4 MB zamiast 32 MB. Telefon składa z niej nowy plik i sprawdza jego sumę; gdy coś się nie zgadza, pobiera cały plik.
+- Serwery plików (Blossom): zdjęcia, filmy, pliki i aktualizacje idą zaszyfrowane w całości na serwer plików Nostr i pobierają się jednym pobraniem — szybciej i pewniej niż paczkami. Gdy wszyscy odbiorcy mają 3.5, paczki na przekaźniki w ogóle nie idą; gdy serwer zawiedzie, plik schodzi z przekaźników jak dotąd.
+- Tor (przez aplikację Orbot): przekaźniki i serwery plików nie widzą Twojego adresu IP. Rozmowy głosowe i wideo idą wtedy tylko przez serwer TURN. Włączysz w Ustawieniach → Połączenie i bateria.
+- Rozmowy wideo: obraz w obrazie — gdy wychodzisz z aplikacji, rozmowa zostaje w małym okienku — oraz udostępnianie ekranu (przycisk „Ekran”).
+- Naklejki: własne paczki ze zdjęć i GIF-ów (spinacz → Naklejka), wysyłane bez dymka. Naklejkę z rozmowy dodasz do swoich, przytrzymując ją.
+- Podgląd linków: tytuł, opis i obrazek strony pobiera nadawca i wysyła razem z wiadomością — odbiorca niczego nie pobiera, więc strona nie wie, że dostał link.
+- Pliki: przycisk „Zapisz w Pobranych” (z prawdziwą nazwą pliku), „Otwórz w…”, lepsze rozpoznawanie typu pliku (PDF, dokumenty, archiwa), plik czasowy znów się otwiera, a dotknięcie zawieszonego pobierania zaczyna je od nowa.
+
 ## 3.4.3
 - Wysyłka nie wisi już na 100%: gdy odbiorcy mają plik, zapasowa kopia odpuszcza przekaźnik, który każe zwolnić, i wysyłka się kończy.
 - Panel administratora: wysłane aktualizacje są w osobnej części „Wysłane ✓” z numerem wersji, a „W toku” pokazuje tylko to, na co odbiorcy jeszcze czekają.

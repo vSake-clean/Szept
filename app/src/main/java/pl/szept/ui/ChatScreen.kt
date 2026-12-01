@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Gif
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -342,6 +343,7 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
     var albumPreview by remember { mutableStateOf<List<Core.Attachment>?>(null) }
     // edytor zdjęcia: (indeks w albumie albo -1 = pojedyncze zdjęcie, plik)
     var gifPicker by remember { mutableStateOf(false) }
+    var stickerPicker by remember { mutableStateOf(false) }
     var gamePicker by remember { mutableStateOf(false) }
     // tłumaczenie: (id wiadomości, wynik; null = trwa)
     var translation by remember { mutableStateOf<Pair<String, String?>?>(null) }
@@ -441,8 +443,9 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
     fun doSave(m: Message) {
         val path = m.path ?: return
         scope.launch {
-            val ok = MediaUtil.saveToGallery(ctx, File(path), m.media?.mime ?: "image/jpeg")
-            toast(ctx, if (ok) tr("Zapisano w galerii (folder Szept)") else tr("Nie udało się zapisać"))
+            val gallery = m.kind == Kind.IMAGE || m.kind == Kind.VIDEO
+            val ok = MediaUtil.saveToGallery(ctx, File(path), m.media?.mime ?: if (gallery) "image/jpeg" else "", m.media?.name)
+            toast(ctx, if (!ok) tr("Nie udało się zapisać") else if (gallery) tr("Zapisano w galerii (folder Szept)") else tr("Zapisano w Pobranych (folder Szept)"))
         }
     }
     val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -655,6 +658,19 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
 
     fun currentMentions(t: String): List<String> = mentionPicks.filter { (name, _) -> t.contains("@$name") }.values.distinct()
 
+    // ---------- podgląd linku (pobiera go nadawca, odbiorca dostaje gotowy) ----------
+    var linkPrev by remember(chatId) { mutableStateOf<pl.szept.core.LinkPreview.Info?>(null) }
+    var linkDismissed by remember(chatId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(text, editing) {
+        val url = if (editing == null) pl.szept.core.LinkPreview.firstUrl(text) else null
+        if (url == null) { linkPrev = null; return@LaunchedEffect }
+        if (linkPrev?.url == url || url == linkDismissed) return@LaunchedEffect
+        delay(700)
+        linkPrev = core.linkPreview(url)
+    }
+    /** Podgląd do wysłania: tylko gdy link wciąż jest w tekście. */
+    fun previewFor(t: String): String? = linkPrev?.takeIf { pl.szept.core.LinkPreview.firstUrl(t) == it.url }?.toJson()?.toString()
+
     fun sendTextNow(xmode: Int? = null, ttl: Int? = null) {
         val t = text
         if (t.isBlank()) return
@@ -666,10 +682,11 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
             work.launch { try { core.editMessage(ed.id, t) } catch (e: Exception) { toast(ctx, sendError(e)) } }
             return
         }
+        val ex = Extra(mentions = currentMentions(t), link = previewFor(t))
         text = ""
+        linkPrev = null; linkDismissed = null
         val r = replyTo
         replyTo = null
-        val ex = Extra(mentions = currentMentions(t))
         mentionPicks.clear()
         work.launch {
             try { core.sendText(chatId, t, xmode, ttl, r, ex) } catch (e: Exception) { text = t; replyTo = r; toast(ctx, sendError(e)) }
@@ -679,10 +696,11 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
     fun scheduleText(at: Long) {
         val t = text.trim()
         if (t.isEmpty()) return
+        val ex = Extra(mentions = currentMentions(t), link = previewFor(t))
         text = ""
+        linkPrev = null; linkDismissed = null
         val r = replyTo
         replyTo = null
-        val ex = Extra(mentions = currentMentions(t))
         mentionPicks.clear()
         work.launch(Dispatchers.IO) { core.schedule(chatId, at, Kind.TEXT, t, null, null, null, r, ex) }
         toast(ctx, tr("Zaplanowano na {0}", formatWhen(at)))
@@ -943,6 +961,8 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
                                         m.mine && m.status == St.FAILED -> core.retry(m.id)
                                         !m.mine && m.status == St.DOWNLOAD_HELD -> core.downloadNow(m.id)
                                         !m.mine && m.status == St.DOWNLOAD_FAILED -> core.retry(m.id)
+                                        // pobieranie stoi (np. przekaźnik się zaciął) — dotknięcie zaczyna od nowa, bez czekania na kolejną próbę
+                                        !m.mine && m.status == St.DOWNLOADING && m.media != null && m.path == null -> core.retry(m.id)
                                         m.path != null -> nav.go(Screen.Viewer(m.id))
                                     }
                                 },
@@ -967,6 +987,8 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
                                         m.mine && m.status == St.FAILED -> core.retry(m.id)
                                         !m.mine && m.status == St.DOWNLOAD_HELD -> core.downloadNow(m.id)
                                         !m.mine && m.status == St.DOWNLOAD_FAILED -> core.retry(m.id)
+                                        // pobieranie stoi (np. przekaźnik się zaciął) — dotknięcie zaczyna od nowa, bez czekania na kolejną próbę
+                                        !m.mine && m.status == St.DOWNLOADING && m.media != null && m.path == null -> core.retry(m.id)
                                         !m.mine && m.hiddenUntilOpened -> {
                                             // wiadomość czasowa: treść pojawia się dopiero teraz i od teraz liczy się czas
                                             if (m.media == null || m.path != null) {
@@ -974,6 +996,7 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
                                                 when (m.kind) {
                                                     Kind.IMAGE, Kind.VIDEO -> nav.go(Screen.Viewer(m.id))
                                                     Kind.VOICE -> m.path?.let { VoicePlayer.toggle(m.id, it) }
+                                                    Kind.FILE -> m.path?.let { openFile(ctx, it, m.media?.mime ?: "", m.media?.name) }
                                                 }
                                             }
                                         }
@@ -983,7 +1006,7 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
                                         m.kind == Kind.IMAGE && m.media?.mime == "image/gif" && m.path != null && m.xmode == XMode.OFF -> gifFor = File(m.path) to m
                                         (m.kind == Kind.IMAGE || m.kind == Kind.VIDEO) && m.path != null -> nav.go(Screen.Viewer(m.id))
                                         m.kind == Kind.UPDATE && m.path != null -> installApk(ctx, m.path)
-                                        m.kind == Kind.FILE && m.path != null -> openFile(ctx, m.path, m.media?.mime ?: "")
+                                        m.kind == Kind.FILE && m.path != null -> openFile(ctx, m.path, m.media?.mime ?: "", m.media?.name)
                                         m.kind == Kind.LOCATION -> Loc.parse(m.body)?.let { openMap(ctx, it.lat, it.lon, nameFor(m.sender)) }
                                     }
                                 },
@@ -1029,6 +1052,7 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
         if (canSend == null) {
             editing?.let { e -> EditBar(e) { editing = null; text = draftBeforeEdit; draftBeforeEdit = "" } }
             if (editing == null) replyTo?.let { r -> ReplyBar(core.replyOf(r), nameFor(r.sender)) { replyTo = null } }
+            linkPrev?.let { lp -> LinkPreviewBar(lp) { linkDismissed = lp.url; linkPrev = null } }
             MentionSuggestions(suggestions) { pk, name -> pickMention(pk, name) }
         }
     }
@@ -1076,6 +1100,7 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
         pickFile.launch(arrayOf("*/*"))
     }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null) })
     DropdownMenuItem({ Text("GIF") }, { attachMenu = false; gifPicker = true }, leadingIcon = { Icon(Icons.Default.Gif, null) })
+    DropdownMenuItem({ Text(tr("Naklejka")) }, { attachMenu = false; stickerPicker = true }, leadingIcon = { Icon(Icons.Default.EmojiEmotions, null) })
     DropdownMenuItem({ Text("Gra") }, { attachMenu = false; gamePicker = true }, leadingIcon = { Icon(Icons.Default.SportsEsports, null) })
     DropdownMenuItem({ Text(tr("Ankieta")) }, { attachMenu = false; pollDialog = true }, leadingIcon = { Icon(Icons.Default.BarChart, null) })
     DropdownMenuItem({ Text(tr("Lokalizacja")) }, { attachMenu = false; locationDialog = true }, leadingIcon = { Icon(Icons.Default.LocationOn, null) })
@@ -1372,6 +1397,15 @@ fun ChatScreen(nav: Nav, chatId: String, act: MainActivity, focus: String? = nul
             dismissButton = { if (res != null && !res.startsWith("⚠")) TextButton(onClick = { copyText(ctx, res.substringAfter("\n\n")) }) { Text(tr("Kopiuj")) } },
         )
     }
+    if (stickerPicker) StickerPickerDialog(onDismiss = { stickerPicker = false }) { f ->
+        stickerPicker = false
+        val r = replyTo
+        replyTo = null
+        work.launch {
+            try { core.send(chatId, Kind.IMAGE, "", pl.szept.core.Stickers.attachment(ctx, f), null, null, r, Extra(sticker = true)) }
+            catch (e: Exception) { toast(ctx, sendError(e)) }
+        }
+    }
     if (gifPicker) GifPickerDialog(onDismiss = { gifPicker = false }) { f ->
         gifPicker = false
         val r = replyTo
@@ -1560,7 +1594,7 @@ fun ViewerScreen(nav: Nav, msgId: String, act: MainActivity) {
                         ) { pendingSave = true; storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
                         else scope.launch { toast(ctx, if (MediaUtil.saveToGallery(ctx, File(path), current.media?.mime ?: "image/jpeg")) tr("Zapisano w galerii") else tr("Nie udało się")) }
                     }) { Text(tr("Zapisz"), color = Color.White) }
-                    TextButton(onClick = { shareFile(ctx, path, current.media?.mime ?: "") }) { Text(tr("Udostępnij"), color = Color.White) }
+                    TextButton(onClick = { shareFile(ctx, path, current.media?.mime ?: "", current.media?.name) }) { Text(tr("Udostępnij"), color = Color.White) }
                 }
             }
         }

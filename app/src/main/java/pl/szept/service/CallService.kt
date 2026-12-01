@@ -208,7 +208,29 @@ object CallAudio {
 class CallService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + pl.szept.core.CrashLog.handler)
 
+    /** Typy usługi i opis z ostatniego startForeground (do dołożenia „udostępniania ekranu”). */
+    private var fgTypes = 0
+    private var fgTitle = ""
+    private var fgVideo = false
+
+    /**
+     * Dokłada typ „udostępnianie ekranu” (Android 10+ wymaga go, zanim zacznie się przechwytywanie ekranu,
+     * a Android 14 — dopiero po zgodzie użytkownika). Zwraca false, gdy system nie pozwolił.
+     */
+    fun allowProjection(): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return true
+        return try {
+            ServiceCompat.startForeground(this, CallNotifications.ONGOING_ID, CallNotifications.ongoing(this, fgTitle, fgVideo),
+                fgTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            true
+        } catch (e: Exception) { pl.szept.core.CrashLog.record("Udostępnianie ekranu (usługa)", e); false }
+    }
+
     companion object {
+        /** Działająca usługa rozmowy (null, gdy nie ma rozmowy). */
+        @Volatile var instance: CallService? = null
+            private set
+
         fun start(ctx: Context) {
             try { ContextCompat.startForegroundService(ctx, Intent(ctx, CallService::class.java)) } catch (e: Exception) { Log.w("Szept", "usługa rozmowy", e) }
         }
@@ -247,6 +269,8 @@ class CallService : Service() {
             } catch (e2: Exception) { pl.szept.core.CrashLog.record("Usługa rozmowy", e2); false }
         }
         if (!ok) { stopSelf(); return }
+        fgTypes = types; fgTitle = title; fgVideo = video
+        instance = this
         // rozmowa głosowa w dwie osoby — przy uchu (słuchawka); grupa i wideo — głośnik
         CallAudio.start(this, speakerOn = video || (group != null && !(group.isRoom && group.room.size <= 2)))
         scope.launch {
@@ -257,6 +281,7 @@ class CallService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         CallAudio.stop(this)
         scope.cancel()
         super.onDestroy()

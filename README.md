@@ -16,6 +16,15 @@
 Każda wersja ma numer w nazwie pliku (`Szept-1.9.apk`, potem `Szept-2.2.apk`…). Numer zainstalowanej wersji widać w Ustawieniach → „O aplikacji” i na ekranie powitalnym. Nowszą wersję instalujesz tak samo, otwierając plik na telefonie. Zainstaluje się „na” starą wersję i zachowa konto, kontakty, grupy i wiadomości.
 
 ## Funkcje
+### Nowe w 3.5
+- **Aktualizacje różnicowe**: od 3.5 kolejne aktualizacje pobierają się jako łatka — ok. 4 MB zamiast 32 MB. Telefon sam składa nowy plik i sprawdza jego sumę; gdy coś nie pasuje, pobiera cały plik.
+- **Serwery plików (Blossom)**: zdjęcia, filmy, pliki i aktualizacje idą zaszyfrowane w całości na serwer plików Nostr i pobierają się jednym pobraniem — szybciej i pewniej. Gdy serwer zawiedzie, plik schodzi z przekaźników jak dotąd.
+- **Tor (Orbot)**: przekaźniki i serwery plików nie widzą Twojego adresu IP (Ustawienia → Połączenie i bateria).
+- **Rozmowy wideo**: obraz w obrazie i udostępnianie ekranu.
+- **Naklejki**: własne paczki ze zdjęć i GIF-ów, wysyłane bez dymka.
+- **Podgląd linków** robiony u nadawcy — odbiorca niczego nie pobiera ze strony.
+- **Pliki**: „Zapisz w Pobranych” z prawdziwą nazwą, „Otwórz w…”, lepsze rozpoznawanie PDF-ów i dokumentów, pobieranie, które stoi, rusza po dotknięciu.
+
 ### Nowe w 3.4.3
 - **Wysyłka nie wisi na 100%**: po dostarczeniu pliku zapasowe kopie nie przepychają się przez narzekające przekaźniki; wysłane aktualizacje są w części „Wysłane ✓”.
 

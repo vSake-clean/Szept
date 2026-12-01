@@ -50,8 +50,8 @@ android {
         applicationId = "pl.szept.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "3.4.3"
+        versionCode = 34
+        versionName = "3.5"
         // tylko procesory ARM (telefony) — biblioteki dla x86 to ok. 18 MB, których telefony nie używają;
         // mniejszy plik = szybsza i pewniejsza aktualizacja przez przekaźniki
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
@@ -130,6 +130,9 @@ android {
             all {
                 it.systemProperty("szept.network", System.getProperty("szept.network") ?: "")
                 it.systemProperty("szept.adminpw", System.getProperty("szept.adminpw") ?: "")
+                // pomiar łatki na prawdziwych plikach aplikacji (DeltaTest.realApks)
+                it.systemProperty("szept.oldApk", System.getProperty("szept.oldApk") ?: "")
+                it.systemProperty("szept.newApk", System.getProperty("szept.newApk") ?: "")
                 it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
                 it.systemProperty("robolectric.dependency.repo.id", "gcs-central")
                 // zrzuty z prawdziwym renderowaniem (rozmycie, shadery szkła): -Dszept.hwrender=hardware

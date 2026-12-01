@@ -128,13 +128,21 @@ data class MediaMeta(
     val wave: String? = null,
     /** Gdzie leżą paczki ([pl.szept.core.ChunkPlan]) — dopisywane przez nadawcę od 3.3.5. */
     val plan: JSONObject? = null,
+    /** Serwery plików (Blossom, od 3.5), na których leży cały zaszyfrowany plik. */
+    val blobs: List<String>? = null,
+    /** Suma SHA-256 zaszyfrowanego pliku na serwerach (jego adres). */
+    val blobSha: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("key", key); put("sz", size); put("c", chunks); put("mime", mime); put("h", sha)
         put("name", name); if (thumb != null) put("th", thumb); put("w", w); put("ht", h); put("dur", dur)
         if (wave != null) put("wf", wave)
         if (plan != null) put("pl", plan)
+        if (!blobs.isNullOrEmpty() && blobSha != null) { put("bl", org.json.JSONArray(blobs)); put("bh", blobSha) }
     }
+
+    /** Rozmiar zaszyfrowanego pliku na serwerze: paczki po kolei, każda z 12 B wektora i 16 B znacznika szyfrowania. */
+    val blobSize: Long get() = size + 28L * chunks
 
     fun chunkPlan(): pl.szept.core.ChunkPlan? = pl.szept.core.ChunkPlan.fromJson(plan, chunks)
 
@@ -152,8 +160,15 @@ data class MediaMeta(
             o.getString("id"), o.getString("key"), o.getLong("sz"), o.getInt("c"), o.optString("mime"),
             o.getString("h"), o.optString("name"), o.optString("th").ifEmpty { null }, o.optInt("w"),
             o.optInt("ht"), o.optLong("dur"), o.optString("wf").take(400).ifEmpty { null },
-            o.optJSONObject("pl"),
+            o.optJSONObject("pl"), blobsOf(o), o.optString("bh").ifEmpty { null },
         )
+
+        /** Serwery plików z opisu: tylko poprawne adresy https (najwyżej 5) i tylko z poprawną sumą pliku. */
+        private fun blobsOf(o: JSONObject): List<String>? {
+            if (!pl.szept.core.Blossom.isSha(o.optString("bh"))) return null
+            val a = o.optJSONArray("bl") ?: return null
+            return (0 until minOf(a.length(), 5)).mapNotNull { pl.szept.core.Blossom.normalize(a.optString(it)) }.distinct().ifEmpty { null }
+        }
 
         fun fromNetwork(o: JSONObject): MediaMeta {
             val m = MediaMeta(
@@ -162,6 +177,7 @@ data class MediaMeta(
                 o.optInt("ht"), o.optLong("dur"), o.optString("wf").take(400).ifEmpty { null },
                 // plan sprawdzony i przepisany na nowo (bez obcych pól)
                 pl.szept.core.ChunkPlan.fromJson(o.optJSONObject("pl"), o.optInt("c"))?.toJson(),
+                blobsOf(o), o.optString("bh").takeIf { pl.szept.core.Blossom.isSha(it) },
             )
             require(ID_RX.matches(m.id)) { "złe id pliku" }
             require(m.size in 0..MAX_SIZE && m.chunks in 0..(m.size / CHUNK_RAW + 2).toInt()) { "zły rozmiar pliku" }
@@ -200,6 +216,10 @@ data class Extra(
     val round: Boolean = false,
     /** Gra w czacie (JSON: {"g":"ttt"|"dice"|"fast", …}). */
     val game: String? = null,
+    /** Podgląd linku przygotowany przez nadawcę (JSON [pl.szept.core.LinkPreview.Info], od 3.5). */
+    val link: String? = null,
+    /** Zdjęcie wysłane jako naklejka (bez dymka, od 3.5). */
+    val sticker: Boolean = false,
 ) {
     fun isEmpty() = this == NONE
     fun putInto(o: JSONObject): JSONObject {
@@ -208,6 +228,8 @@ data class Extra(
         if (album != null) { o.put("al", album); o.put("ai", albumIdx); o.put("an", albumN) }
         if (round) o.put("vn", 1)
         if (game != null) o.put("gm", JSONObject(game))
+        if (link != null) o.put("lp", JSONObject(link))
+        if (sticker) o.put("stk", 1)
         return o
     }
     fun toJson(): String? = if (isEmpty()) null else putInto(JSONObject()).toString()
@@ -223,11 +245,17 @@ data class Extra(
                 o.optString("al").take(32).ifEmpty { null }, o.optInt("ai").coerceIn(0, 99), o.optInt("an").coerceIn(0, 100),
                 o.optInt("vn") == 1,
                 o.optJSONObject("gm")?.toString()?.takeIf { it.length < 2000 },
+                pl.szept.core.LinkPreview.Info.fromJson(o.optJSONObject("lp"))?.toJson()?.toString(),
+                o.optInt("stk") == 1,
             )
             return if (e == NONE) NONE else e
         }
     }
 }
+
+/** Podgląd linku z wiadomości (null, gdy go nie ma albo jest uszkodzony). */
+val Extra.linkInfo: pl.szept.core.LinkPreview.Info?
+    get() = link?.let { try { pl.szept.core.LinkPreview.Info.fromJson(JSONObject(it)) } catch (e: Exception) { null } }
 
 data class Reaction(val msg: String, val pk: String, val emoji: String, val ts: Long)
 data class Vote(val msg: String, val pk: String, val sel: List<Int>, val ts: Long)

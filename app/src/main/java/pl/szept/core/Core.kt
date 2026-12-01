@@ -133,7 +133,11 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
     val db = Db(ctx, dbName, encrypt = true)
     val prefs = ctx.getSharedPreferences("szept_$profile", Context.MODE_PRIVATE)
     val mediaDir = File(ctx.filesDir, if (profile == "main") "media" else "media_$profile").apply { mkdirs() }
-    init { PyGames.init(ctx) }
+    init {
+        PyGames.init(ctx)
+        // Tor: ustawienie konta głównego obowiązuje dla całej aplikacji (zanim ruszą pierwsze połączenia)
+        if (profile == "main") Net.setTor(prefs.getBoolean("tor", false))
+    }
     private val tmpDir = File(ctx.cacheDir, "dl_$profile").apply { mkdirs() }
 
     // CrashLog.handler: błąd w zadaniu w tle trafia do dziennika zamiast wyłączać aplikację
@@ -331,7 +335,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
 
     /** Dokłada moje dane profilowe do koperty (do wysłania innym). */
     private fun fillProfile(o: JSONObject, withImages: Boolean = true): JSONObject {
-        o.put("st", myStatus).put("bio", myBio).put("pts", prefs.getLong("prof_ts", 0))
+        o.put("st", myStatus).put("bio", myBio).put("pts", prefs.getLong("prof_ts", 0)).put("apv", appVersionCode)
         prefs.getString("badge", null)?.let { o.put("vb", it) }
         if (withImages) {
             b64OrNull(avatarFile)?.let { o.put("av", it) }
@@ -379,9 +383,11 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 }
             }
         }
+        if (Net.tor) scope.launch { if (!Net.torReachable()) Net.startOrbot(ctx) }
         applyRelays()
         registerNetworkCallback()
         if (lanEnabled) lan.start()
+        keepRelease()
         scope.launch {
             if (prefs.getBoolean("announce", false)) { prefs.edit().remove("announce").apply(); announceDevice(ask = true) }
             maintenance()
@@ -745,7 +751,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         val targets = all.filter { it in recent }.ifEmpty { all }.take(150)
         if (targets.isEmpty() || connectedRelays().isEmpty()) return
         lastPresenceState = st; lastPresenceAt = now
-        publishEphemeral(JSONObject().put("t", "pres").put("s", st).put("ts", Clock.now()), targets, relayCount = 2, ttlSec = 20 * 60)
+        publishEphemeral(JSONObject().put("t", "pres").put("s", st).put("ts", Clock.now()).put("apv", appVersionCode), targets, relayCount = 2, ttlSec = 20 * 60)
     }
 
     private fun handlePresence(from: String, p: JSONObject) {
@@ -792,6 +798,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         // hasło zapisane zaszyfrowane kluczem telefonu (Android Keystore) — do podejrzenia w panelu
         DbCrypto.seal(String(password).toByteArray())?.let { prefs.edit().putString("admin_pw", it).apply() }
         adminUnlocked.value = true
+        keepRelease()
         return true
     }
 
@@ -1001,14 +1008,18 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 return@withLock to.size
             }
             // plik tej wersji jest już na przekaźnikach — wysyłamy od razu, bez ponownego wgrywania
-            adminUpdateReady(v)?.let { meta ->
-                payload.put("k", Kind.UPDATE).put("txt", v).put("m", meta)
+            adminUpdateReady(v)?.let { ready ->
+                payload.put("k", Kind.UPDATE).put("txt", v).put("m", ready.getJSONObject("m"))
+                ready.optJSONArray("d")?.let { payload.put("d", it) }
                 if (text.isNotBlank()) payload.put("note", text.trim())
                 dispatch(payload, to, null, EXPIRE_SEC, asAdmin = true, sync = false)
                 return@withLock to.size
             }
+            // łatki od poprzednich wersji (mały plik dla tych, którzy mają jedną z nich) — przed pełnym plikiem
+            val deltas = prepareDeltas(apk, id)
             val media = prepareAdminUpload(id, apk, "Szept-${versionName ?: "nowa"}.apk", "application/vnd.android.package-archive")
             payload.put("k", Kind.UPDATE).put("txt", versionName ?: "").put("m", media.toJson())
+            if (deltas.length() > 0) payload.put("d", deltas)
             if (text.isNotBlank()) payload.put("note", text.trim())
             db.addPending(id, payload.toString(), to)
             adminJobs.update { it + (id to tr("Aktualizacja {0} → {1} os.", versionName ?: "", to.size)) }
@@ -1041,12 +1052,26 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
             try { JSONObject(p).let { it.optString("k") == Kind.UPDATE && it.optString("txt") == version } } catch (e: Exception) { false }
         }
 
-    /** Opis pliku wersji [version], jeśli jest już w całości na przekaźnikach (i jeszcze nie wygasł). */
+    /**
+     * Wysłany już plik wersji [version] ({"m": opis pliku, "d": łatki}), jeśli jest w całości na przekaźnikach
+     * (i jeszcze nie wygasł). Łatki, których paczki już nie leżą na przekaźnikach, są pomijane.
+     */
     private fun adminUpdateReady(version: String): JSONObject? {
         val c = prefs.getString("adm_upd:$version", null)?.let { try { JSONObject(it) } catch (e: Exception) { null } } ?: return null
         val u = db.uploadForMsg(c.optString("msg")) ?: return null
         if (Clock.nowSec() - u.created > 18L * 86400 || uploadCovered(u) < u.chunks) return null
-        return c.optJSONObject("m")
+        val m = c.optJSONObject("m") ?: return null
+        val out = JSONObject().put("m", m)
+        c.optJSONArray("d")?.let { d ->
+            val ok = JSONArray()
+            for (i in 0 until d.length()) {
+                val e = d.optJSONObject(i) ?: continue
+                val du = db.upload(e.optJSONObject("m")?.optString("id") ?: continue) ?: continue
+                if (uploadCovered(du) >= du.chunks) ok.put(e)
+            }
+            if (ok.length() > 0) out.put("d", ok)
+        }
+        return out
     }
 
     /** Wysyłki administratora widoczne w „W toku” (także po ponownym uruchomieniu aplikacji). */
@@ -1056,9 +1081,10 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         val labels = adminJobs.value
         return db.uploads().filter { it.msg.startsWith("admin:") }.mapNotNull { u ->
             val pend = db.pending(u.msg)
-            val sent = pend == null
+            val patch = u.msg.startsWith("admin:dl:")
+            val sent = if (patch) uploadCovered(u) >= u.chunks else pend == null
             if (sent && uploadComplete(u.msg)) return@mapNotNull null
-            val label = labels[u.msg] ?: if (pend == null) sentLabel(u.msg) else pend.let { (inner, rec) ->
+            val label = labels[u.msg] ?: if (patch) tr("Łatka aktualizacji") else if (pend == null) sentLabel(u.msg) else pend.let { (inner, rec) ->
                 val o = try { JSONObject(inner) } catch (e: Exception) { JSONObject() }
                 when {
                     u.msg.startsWith("admin:pol") -> tr("Wymuszenie aktualizacji (od {0})", o.optString("v"))
@@ -1085,8 +1111,134 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
     fun adminCancel(id: String) {
         db.removePending(id)
         db.uploadForMsg(id)?.let { u -> db.removeUpload(u.media); File(u.path).delete() }
+        // razem z jej łatkami
+        db.uploads().filter { it.msg.startsWith("admin:dl:") && prefs.getString("dl_of:${it.media}", null) == id }.forEach { u ->
+            db.removeUpload(u.media); File(u.path).delete(); prefs.edit().remove("dl_of:${u.media}").apply()
+        }
         prefs.edit().remove("adm_after:$id").apply()
         adminJobs.update { it - id }
+    }
+
+    // ---- aktualizacje różnicowe (łatki, od 3.5) ----
+
+    private val relDir: File get() = File(ctx.filesDir, "releases")
+
+    /**
+     * Telefon administratora zachowuje plik zainstalowanej wersji — z niego powstanie łatka do następnej
+     * (kilka najnowszych wersji, po ok. 33 MB). Inne telefony nic nie zachowują.
+     */
+    fun keepRelease() {
+        if (profile != "main") return
+        if (adminKey == null && !prefs.getBoolean("keep_rel", false)) return
+        prefs.edit().putBoolean("keep_rel", true).apply()
+        scope.launch(Dispatchers.IO) {
+            try { Delta.keep(relDir, File(ctx.applicationInfo.sourceDir), appVersionCode) } catch (e: Exception) { CrashLog.record("Kopia wersji do łatek", e) }
+        }
+    }
+
+    /** Wersje zachowane do łatek: (kod wersji, rozmiar pliku). */
+    fun keptReleases(): List<Pair<Int, Long>> = Delta.releases(relDir).map { it.first to it.second.length() }
+
+    /** Czy przy wysyłce aktualizacji robić łatki (administrator może to wyłączyć). */
+    var deltaEnabled: Boolean
+        get() = prefs.getBoolean("delta_on", true)
+        set(v) { prefs.edit().putBoolean("delta_on", v).apply() }
+
+    /**
+     * Dokłada starszą wersję (plik APK Szepta, np. z wydań na GitHubie) — łatki będą robione także od niej.
+     * Zwraca jej numer wersji.
+     */
+    fun adminAddRelease(src: File): String {
+        @Suppress("DEPRECATION")
+        val info = ctx.packageManager.getPackageArchiveInfo(src.absolutePath, 0) ?: throw SendException(tr("To nie jest plik aplikacji"))
+        if (info.packageName != ctx.packageName) throw SendException(tr("To nie jest plik Szepta"))
+        val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info).toInt()
+        if (code >= appVersionCode) throw SendException(tr("To nie jest starsza wersja"))
+        Delta.keep(relDir, src, code, keep = 4)
+        return info.versionName ?: code.toString()
+    }
+
+    /**
+     * Łatki od zachowanych starszych wersji do pliku [apk] — każda jako osobny plik do wysłania (msg „admin:dl:…”).
+     * Łatka jest od razu sprawdzana (złożona i porównana sumą z [apk]); za duża (> 70% pliku) jest pomijana.
+     */
+    private fun prepareDeltas(apk: File, parentId: String): JSONArray {
+        val out = JSONArray()
+        if (!deltaEnabled) return out
+        val apkSha = sha256File(apk)
+        for ((code, old) in Delta.releases(relDir).filter { it.first < appVersionCode }.take(2)) {
+            val patch = File(ctx.cacheDir, "delta_${System.nanoTime()}.szd")
+            val check = File(ctx.cacheDir, "delta_check_${System.nanoTime()}.apk")
+            try {
+                val size = Delta.diff(old, apk, patch)
+                if (size > apk.length() * 7 / 10) { CrashLog.note("Łatka od wersji $code: ${size / 1024} KB — za duża, pomijam"); continue }
+                val h = Delta.apply(old, patch, check)
+                if (h.newSha != apkSha) continue
+                val id = "admin:dl:" + newId()
+                val meta = prepareAdminUpload(id, patch, "Szept-$code.szd", Delta.MIME)
+                prefs.edit().putString("dl_of:${meta.id}", parentId).apply()
+                out.put(JSONObject().put("f", h.oldSha).put("fv", code).put("m", meta.toJson()))
+                CrashLog.note("Łatka od wersji $code: ${size / 1024} KB zamiast ${apk.length() / 1024} KB")
+            } catch (e: Exception) {
+                CrashLog.record("Łatka aktualizacji od wersji $code", e)
+            } finally { patch.delete(); check.delete() }
+        }
+        return out
+    }
+
+    /**
+     * Łatki w opisie aktualizacji przed wysłaniem kopert: czekamy, aż będą w całości na przekaźnikach
+     * (najwyżej 20 min po pełnym pliku — potem idą bez nich), i dopisujemy ich rozkład paczek.
+     */
+    private fun deltasReady(msgId: String, payload: JSONObject): Boolean {
+        val d = payload.optJSONArray("d") ?: return true
+        val ready = JSONArray()
+        val waiting = ArrayList<Db.Upload>()
+        for (i in 0 until d.length()) {
+            val e = d.optJSONObject(i) ?: continue
+            val m = e.optJSONObject("m") ?: continue
+            val du = db.upload(m.optString("id")) ?: continue   // anulowana — idzie bez niej
+            if (uploadCovered(du) >= du.chunks) {
+                planOf(du)?.takeIf { !it.legacy }?.let { m.put("pl", it.toJson()) }
+                val bh = du.done.optJSONObject("_b")?.optString("h")
+                val bl = blobServers(du)
+                if (bl.isNotEmpty() && Blossom.isSha(bh)) m.put("bl", JSONArray(bl)).put("bh", bh)
+                ready.put(e)
+            } else waiting += du
+        }
+        if (waiting.isNotEmpty()) {
+            val key = "dl_wait:$msgId"
+            val now = System.currentTimeMillis()
+            val since = prefs.getLong(key, 0L).takeIf { it > 0 } ?: now.also { prefs.edit().putLong(key, it).apply() }
+            if (now - since < 20 * 60_000L) { scheduleUploadRetry(60_000); return false }
+            // łatka utknęła — aktualizacja idzie bez niej, a jej wysyłka przestaje zajmować przekaźniki
+            waiting.forEach { db.removeUpload(it.media); File(it.path).delete(); prefs.edit().remove("dl_of:${it.media}").apply() }
+            CrashLog.note("Łatka aktualizacji nie zdążyła się wysłać — aktualizacja idzie jako cały plik")
+        }
+        prefs.edit().remove("dl_wait:$msgId").apply()
+        if (ready.length() > 0) payload.put("d", ready) else payload.remove("d")
+        return true
+    }
+
+    /** Suma SHA-256 zainstalowanego pliku aplikacji (liczona raz na wersję). */
+    private fun installedSha(): String? = try {
+        val f = File(ctx.applicationInfo.sourceDir)
+        val key = "${f.length()}:${f.lastModified()}"
+        prefs.getString("apk_sha", null)?.takeIf { it.startsWith("$key|") }?.substringAfter('|')
+            ?: sha256File(f).also { prefs.edit().putString("apk_sha", "$key|$it").apply() }
+    } catch (e: Exception) { null }
+
+    /** Co pobrać dla aktualizacji: łatkę, gdy mamy wersję, od której jest (dużo mniej danych), inaczej cały plik. */
+    private fun pickUpdateDownload(full: MediaMeta, deltas: JSONArray?): MediaMeta {
+        if (deltas == null || deltas.length() == 0) return full
+        val mine = installedSha() ?: return full
+        for (i in 0 until deltas.length()) {
+            val o = deltas.optJSONObject(i) ?: continue
+            if (o.optString("f") != mine) continue
+            val meta = try { MediaMeta.fromNetwork(o.getJSONObject("m")) } catch (e: Exception) { continue }
+            if (meta.mime == Delta.MIME && meta.size < full.size) return meta
+        }
+        return full
     }
 
     /** Postęp wysyłek administratora: id → procent wgranych paczek. */
@@ -1137,7 +1289,11 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         policy.value?.optJSONArray("pyg")?.let { content.put("pyg", it) }
         if (apk != null) {
             // plik tej wersji już leży na przekaźnikach — od razu wymuszamy, bez ponownego wgrywania
-            adminUpdateReady(versionName)?.let { meta -> content.put("m", meta); publishPolicy(content); return@withLock }
+            adminUpdateReady(versionName)?.let { ready ->
+                content.put("m", ready.getJSONObject("m"))
+                ready.optJSONArray("d")?.let { content.put("d", it) }
+                publishPolicy(content); return@withLock
+            }
             // plik tej wersji właśnie się wysyła — wymuszenie pójdzie, gdy będzie gotowy
             adminUpdateInFlight(versionName)?.let { busy ->
                 prefs.edit().putString("adm_after:$busy", content.toString()).apply()
@@ -1145,8 +1301,10 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 return@withLock
             }
             val id = "admin:pol:" + newId()
+            val deltas = prepareDeltas(apk, id)
             val media = prepareAdminUpload(id, apk, "Szept-$versionName.apk", "application/vnd.android.package-archive")
             content.put("m", media.toJson())
+            if (deltas.length() > 0) content.put("d", deltas)
             db.addPending(id, content.toString(), emptyList())
             adminJobs.update { it + (id to tr("Wymuszenie aktualizacji (od {0})", versionName)) }
             kickUploads()
@@ -1271,7 +1429,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                     val m = Message(id, chatId, Admin.PUB, Clock.now(), Kind.UPDATE, c.optString("v"), meta, null, St.DOWNLOADING, 0, 0, 0, 0, 0, false)
                     if (db.insertMessage(m)) {
                         db.touchChat(chatId, m.ts, Db.preview(m), true)
-                        db.addDownload(id, meta); kickDownloads()
+                        db.addDownload(id, pickUpdateDownload(meta, c.optJSONArray("d"))); kickDownloads()
                     }
                 }
             }
@@ -1946,7 +2104,9 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         // wyciszony w grupie przez jej administratora
         if (gid != null && type in MUTED_TYPES) db.group(gid)?.let { g -> if (!g.isAdmin(from) && g.isMuted(from, System.currentTimeMillis())) return }
         if (name.isNotBlank() && type != "typ" && type != "pres") db.upsertContact(from, name, false)
+        notePeerVersion(from, p)
         when (type) {
+            "mreq" -> handleMediaRequest(from, p)
             "msg" -> handleMsg(from, p, gid)
             "del" -> handleDel(from, p)
             "rcpt" -> handleReceipt(from, p)
@@ -2029,7 +2189,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         clearTyping(chatId, from)
         val visible = activeChat == chatId && appVisible
         db.touchChat(chatId, ts, Db.preview(m), !visible)
-        if (media != null) queueDownload(id, media)
+        if (media != null) queueDownload(id, if (kind == Kind.UPDATE) pickUpdateDownload(media, p.optJSONArray("d")) else media)
         if (expires > 0) expiryKick.trySend(Unit)
         val mentioned = gid != null && (myPub in ex.mentions || ("all" in ex.mentions && db.group(gid)?.isAdmin(from) == true))
         if (!visible) notifyMessage(chatId, from, Db.preview(m), gid != null, mentioned)
@@ -2294,10 +2454,14 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
             // wiadomość czasowa: bez miniatury — nic nie widać przed dotknięciem
             val thumb = if (chat.xmode == XMode.AFTER_OPEN) null else att.thumb
             media = MediaMeta(mediaId, B64.enc(key), size, chunks, att.mime, sha, att.name, thumb, att.w, att.h, att.dur, att.wave)
-            if (recipients.isNotEmpty()) db.addUpload(Db.Upload(mediaId, msgId, dest.absolutePath, B64.enc(key), chunks, now / 1000, JSONObject(), ""))
+            if (recipients.isNotEmpty()) {
+                db.addUpload(Db.Upload(mediaId, msgId, dest.absolutePath, B64.enc(key), chunks, now / 1000, JSONObject(), ""))
+                // wszyscy odbiorcy pobierają z serwerów plików — paczki na przekaźniki czekają, czy serwery przyjmą plik
+                if (blobOnlyPossible(recipients)) db.setUploadField(mediaId, "_b", JSONObject().put("hold", true))
+            }
         }
         val payload = JSONObject().apply {
-            put("t", "msg"); put("id", msgId); put("ts", now); put("k", kind); put("txt", body)
+            put("t", "msg"); put("id", msgId); put("ts", now); put("k", kind); put("txt", body); put("apv", appVersionCode)
             if (media != null) put("m", media.toJson())
             if (chat.xmode != XMode.OFF) { put("x", chat.xmode); put("ttl", chat.ttl) }
             if (group != null) { put("g", group.id); put("gn", group.name) } else put("to", chat.peer)
@@ -2331,10 +2495,11 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 else -> {
                     dispatch(payload, recipients, null, EXPIRE_SEC, asAdmin = true, sync = false)
                     if (payload.optString("k") == Kind.UPDATE) payload.optJSONObject("m")?.let { m ->
-                        prefs.edit().putString("adm_upd:" + payload.optString("txt"), JSONObject().put("msg", msgId).put("m", m).toString()).apply()
+                        val d = payload.optJSONArray("d")
+                        prefs.edit().putString("adm_upd:" + payload.optString("txt"), JSONObject().put("msg", msgId).put("m", m).apply { if (d != null) put("d", d) }.toString()).apply()
                         prefs.getString("adm_after:$msgId", null)?.let { pol ->
                             prefs.edit().remove("adm_after:$msgId").apply()
-                            try { publishPolicy(JSONObject(pol).put("m", m)) } catch (e: Exception) { CrashLog.record("Wymuszenie po wysyłce", e) }
+                            try { publishPolicy(JSONObject(pol).put("m", m).apply { if (d != null) put("d", d) }) } catch (e: Exception) { CrashLog.record("Wymuszenie po wysyłce", e) }
                         }
                     }
                 }
@@ -2463,6 +2628,15 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
             val tags = up.ids.split(',').filter { it.isNotEmpty() }.map { listOf("e", it) } + listOf(listOf("k", CHUNK_KIND.toString()))
             val del = Event.create(signer, 5, tags, "")
             db.addOutbox(del.id, del.toJson(), null)
+        }
+        // kopia na serwerach plików też znika
+        if (up != null) {
+            val sha = up.done.optJSONObject("_b")?.optString("h")
+            val servers = blobServers(up)
+            if (Blossom.isSha(sha) && servers.isNotEmpty()) {
+                val signer = chunkSigner(B64.dec(up.key))
+                scope.launch(Dispatchers.IO) { servers.forEach { Blossom.delete(blobHttp(), it, sha!!, signer) } }
+            }
         }
         db.removeUpload(up?.media ?: "")
         flushOutbox()
@@ -3652,7 +3826,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         synchronized(planLock) {
             val u = db.upload(u0.media) ?: u0
             ChunkPlan.fromJson(u.done.optJSONObject("_p"), u.chunks)?.let { return it }
-            val started = u.done.keys().asSequence().filter { it != "_p" && !isLocal(it) }.toList()
+            val started = u.done.keys().asSequence().filter { it != "_p" && it != "_b" && !isLocal(it) }.toList()
             val plan = if (started.any { u.done.optInt(it, 0) != 0 }) {
                 // wysyłka zaczęta przed 3.3.5: każdy przekaźnik dostaje cały plik od początku
                 val list = (internetTargets() + started).distinct()
@@ -3687,12 +3861,21 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
 
     /** Gdy cały plik jest już do pobrania — wysyła czekające koperty (z rozkładem paczek w opisie pliku). */
     private suspend fun releaseUpload(u: Db.Upload) {
-        if (uploadCovered(u) < u.chunks) return
+        // cały plik do pobrania: z przekaźników albo z serwera plików (aktualizacja — zawsze z przekaźników, bo starsze wersje nie znają serwerów)
+        val chunksReady = uploadCovered(u) >= u.chunks
+        if (!chunksReady && (u.msg.startsWith("admin:") || blobServers(u).isEmpty())) return
+        // gotowa łatka — może to na nią czekała aktualizacja
+        if (u.msg.startsWith("admin:dl:")) {
+            prefs.getString("dl_of:${u.media}", null)?.let { parent -> db.uploadForMsg(parent)?.let { releaseUpload(it) } }
+            return
+        }
         stateLock.withLock {
             val pend = db.pending(u.msg) ?: return@withLock
-            db.removePending(u.msg)
             val payload = JSONObject(pend.first)
+            if (!deltasReady(u.msg, payload)) return@withLock
+            db.removePending(u.msg)
             planOf(u)?.takeIf { !it.legacy }?.let { attachPlan(payload, u.media, it) }
+            attachBlob(payload, u)
             release(u.msg, payload, pend.second)
         }
     }
@@ -3832,8 +4015,19 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 db.upload(u0.media)?.let { cur -> planOf(cur)?.let { rescueStall(cur, it, uploadCovered(cur)) } }
             }
             val u = db.upload(u0.media) ?: continue
+            maybePushBlob(u)
+            // wszyscy odbiorcy pobierają z serwerów plików — paczki na przekaźniki dopiero, gdy ktoś o nie poprosi
+            val bst = u.done.optJSONObject("_b")
+            if (bst?.optBoolean("skip") == true) continue
+            if (bst?.optBoolean("hold") == true) {
+                // czekamy na serwery (najwyżej 10 min; bez serwerów plików — od razu paczki)
+                if (blossomOn && Clock.nowSec() - u.created < 600) continue
+                setBlobState(u.media) { it.remove("hold") }
+            }
             val plan = planOf(u)
             val backup = db.pending(u.msg) == null && uploadCovered(u) >= u.chunks
+            // gotowe, a koperty czekają (np. aktualizacja na łatkę) — sprawdzamy co minutę
+            if (db.pending(u.msg) != null && (uploadCovered(u) >= u.chunks || blobServers(u).isNotEmpty())) scope.launch { releaseUpload(u) }
             for (url in uploadTargets(u, plan)) {
                 val d = u.done.optInt(url, 0)
                 if (d >= uploadNeed(url, u, plan) || d < 0) continue
@@ -3896,7 +4090,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                     db.mergeUploadIds(mediaId, u.chunks, okIdx.associateWith { ids[it] ?: "" }.filterValues { it.isNotEmpty() })
                     val fresh = db.upload(mediaId) ?: return progressed
                     val covered = uploadCovered(fresh)
-                    db.setProgress(u.msg, (covered * 100 / u.chunks).coerceIn(0, 100))
+                    db.setProgress(u.msg, max(covered * 100 / u.chunks, blobPct[u.msg] ?: 0).coerceIn(0, 100))
                     // cały plik jest już do pobrania (choćby w jednej kopii) — koperty mogą iść od razu
                     if (covered >= u.chunks) { releaseUpload(fresh); if (db.pending(u.msg) == null) backup = true }
                 }
@@ -3966,6 +4160,247 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
     private suspend fun <T> coroutineScopeAsync(items: List<Int>, block: suspend (Int) -> T): List<T> =
         kotlinx.coroutines.coroutineScope { items.map { async { block(it) } }.awaitAll() }
 
+    // ================= media: serwery plików (Blossom, od 3.5) =================
+
+    /** Czy wysyłać i pobierać pliki przez serwery plików (domyślnie tak). */
+    val blossomOn: Boolean get() = prefs.getBoolean("blossom_on", true)
+
+    fun setBlossomOn(on: Boolean) { prefs.edit().putBoolean("blossom_on", on).apply(); if (on) kickUploads() }
+
+    /** Serwery plików z ustawień (albo domyślne). */
+    fun blossomServers(): List<String> =
+        prefs.getString("blossom_srv", null)?.split('\n')?.mapNotNull { Blossom.normalize(it) }?.distinct()?.ifEmpty { null }
+            // testy (Robolectric) nie wysyłają niczego na prawdziwe serwery, chyba że test sam poda serwery
+            ?: if (android.os.Build.FINGERPRINT == "robolectric") emptyList() else Blossom.DEFAULTS
+
+    /** Zapisuje listę serwerów (pusta = domyślne). Zwraca listę po sprawdzeniu adresów. */
+    fun setBlossomServers(list: List<String>): List<String> {
+        val ok = list.mapNotNull { Blossom.normalize(it) }.distinct().take(8)
+        prefs.edit().apply { if (ok.isEmpty() || ok == Blossom.DEFAULTS) remove("blossom_srv") else putString("blossom_srv", ok.joinToString("\n")) }.apply()
+        return blossomServers()
+    }
+
+    /** Wersja od której odbiorca pobiera z serwerów plików (3.5). */
+    private val BLOSSOM_MIN_VERSION = 34
+
+    private val peerApv = ConcurrentHashMap<String, Int>().apply {
+        try { JSONObject(prefs.getString("peer_apv", "{}") ?: "{}").let { o -> o.keys().forEach { k -> put(k, o.optInt(k)) } } } catch (_: Exception) {}
+    }
+
+    /** Zapamiętuje wersję aplikacji rozmówcy (wysyłana od 3.5 w statusie, profilu i wiadomościach). */
+    private fun notePeerVersion(pk: String, p: JSONObject) {
+        val v = p.optInt("apv", 0)
+        if (v <= 0 || v > 100_000 || peerApv[pk] == v) return
+        peerApv[pk] = v
+        prefs.edit().putString("peer_apv", JSONObject(peerApv as Map<*, *>).toString()).apply()
+    }
+
+    /** Wersja aplikacji rozmówcy (0 = nie wiadomo, czyli starsza niż 3.5 albo jeszcze nic od niego nie przyszło). */
+    fun peerVersion(pk: String): Int = peerApv[pk] ?: 0
+
+    /** Klient HTTP do serwerów plików: z limitem czasu odczytu (zerwane pobieranie nie wisi w nieskończoność). */
+    private val blobHttpRef = java.util.concurrent.atomic.AtomicReference<Pair<OkHttpClient, OkHttpClient>?>()
+    private fun blobHttp(): OkHttpClient {
+        val base = netClient()
+        blobHttpRef.get()?.let { (b, c) -> if (b === base) return c }
+        val c = base.newBuilder().readTimeout(40, java.util.concurrent.TimeUnit.SECONDS).writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS).pingInterval(0, java.util.concurrent.TimeUnit.SECONDS).build()
+        blobHttpRef.set(base to c)
+        return c
+    }
+
+    /** Klient HTTP do internetu (przez Tor, gdy jest włączony — patrz [Net]). */
+    private fun netClient(): OkHttpClient = http
+
+    // ================= podgląd linków (od 3.5) =================
+
+    /** Czy dołączać podgląd linków do wysyłanych wiadomości (pobiera go nadawca). */
+    var linkPreviews: Boolean
+        get() = prefs.getBoolean("link_prev", true)
+        set(v) { prefs.edit().putBoolean("link_prev", v).apply() }
+
+    /** Podgląd strony dla wiadomości (null, gdy wyłączony albo strona go nie daje). */
+    suspend fun linkPreview(url: String): LinkPreview.Info? = if (!linkPreviews) null else LinkPreview.fetch(netClient(), url)
+
+    // ================= Tor (Orbot, od 3.5) =================
+
+    val torOn: Boolean get() = Net.tor
+
+    /**
+     * Włącza/wyłącza łączenie przez Tor. Wszystkie połączenia z przekaźnikami i serwerami plików zaczynają się od nowa.
+     * Gdy Orbot nie działa, prosimy go o start (internet wróci, gdy Tor się połączy).
+     */
+    fun setTor(on: Boolean) {
+        prefs.edit().putBoolean("tor", on).apply()
+        Net.setTor(on)
+        scope.launch {
+            if (on && !Net.torReachable()) Net.startOrbot(ctx)
+            relays.values.forEach { it.reconnectNow(force = true) }
+        }
+    }
+
+    private val blobPushing = ConcurrentHashMap.newKeySet<String>()
+    /** Postęp wysyłki pliku na serwer (wiadomość → procent), żeby pasek nie skakał w dół przy paczkach. */
+    private val blobPct = ConcurrentHashMap<String, Int>()
+
+    /** Serwery, na których plik już leży. */
+    private fun blobServers(u: Db.Upload): List<String> {
+        val a = u.done.optJSONObject("_b")?.optJSONArray("ok") ?: return emptyList()
+        return (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() }
+    }
+
+    private fun blobCooldown(server: String) = prefs.getLong("bc:$server", 0L) > System.currentTimeMillis()
+
+    /** Wysyła plik na serwery plików (w tle, raz), jeśli jeszcze go tam nie ma. */
+    private fun maybePushBlob(u: Db.Upload) {
+        if (!blossomOn || u.done.optJSONObject("_b")?.optBoolean("x") == true || blossomServers().isEmpty()) return
+        if (!File(u.path).exists()) return
+        if (!blobPushing.add(u.media)) return
+        scope.launch(Dispatchers.IO) {
+            try { pushBlob(u.media) } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.w(TAG, "serwer plików", e)
+            } finally { blobPushing.remove(u.media); blobPct.remove(u.msg) }
+        }
+    }
+
+    private suspend fun pushBlob(mediaId: String) {
+        val u = db.upload(mediaId) ?: return
+        val src = File(u.path)
+        val key = B64.dec(u.key)
+        val servers = blossomServers()
+        // aktualizacja na 3 serwery (pobiera ją dużo osób), zwykły plik na 2
+        val want = min(servers.size, if (u.msg.startsWith("admin:")) 3 else 2)
+        val ok = LinkedHashSet(blobServers(u))
+        if (ok.size >= want) { setBlobState(mediaId) { it.put("x", true) }; return }
+        if (!uploadOwnerExists(u.msg)) return
+        val blob = File(tmpDir, "blob_" + safeName(mediaId))
+        try {
+            val sha = writeBlob(u, src, blob)
+            setBlobState(mediaId) { it.put("h", sha) }
+            val refused = java.util.concurrent.atomic.AtomicInteger()
+            val sentMax = java.util.concurrent.atomic.AtomicLong()
+            val firstOkAt = java.util.concurrent.atomic.AtomicLong()
+
+            suspend fun tryServer(server: String) {
+                if (!uploadOwnerExists(u.msg)) return
+                try {
+                    var lastPct = -1
+                    Blossom.upload(blobHttp(), server, blob, sha, chunkSigner(key)) { sent ->
+                        // pasek postępu: najszybsza z równoległych wysyłek
+                        val best = sentMax.accumulateAndGet(sent) { a, b -> max(a, b) }
+                        val pct = (best * 100 / blob.length().coerceAtLeast(1)).toInt().coerceIn(0, 99)
+                        if (pct >= lastPct + 3 && db.pending(u.msg) != null) {
+                            lastPct = pct; blobPct[u.msg] = pct
+                            db.setProgress(u.msg, max(pct, uploadCovered(db.upload(mediaId) ?: u) * 100 / u.chunks.coerceAtLeast(1)))
+                        }
+                    }
+                    synchronized(ok) { ok += server }
+                    firstOkAt.compareAndSet(0L, System.currentTimeMillis())
+                    setBlobState(mediaId) { it.put("ok", JSONArray(synchronized(ok) { ok.toList() })) }
+                } catch (e: Blossom.Refused) {
+                    refused.incrementAndGet()
+                    prefs.edit().putLong("bc:$server", System.currentTimeMillis() + 6 * 3600_000L).apply()
+                    noteUploadError(mediaId, server, "serwer plików: ${e.message}")
+                } catch (e: java.io.IOException) {
+                    prefs.edit().putLong("bc:$server", System.currentTimeMillis() + 10 * 60_000L).apply()
+                    noteUploadError(mediaId, server, "serwer plików: ${e.message}")
+                }
+            }
+
+            val candidates = servers.filter { it !in ok && !blobCooldown(it) }
+            // brakujące kopie naraz; koperty czekają na nie najwyżej 20 s po pierwszej udanej
+            val first = candidates.take(want - ok.size)
+            kotlinx.coroutines.coroutineScope {
+                val jobs = first.map { srv -> async { tryServer(srv) } }
+                while (jobs.any { !it.isCompleted }) {
+                    if (firstOkAt.get() > 0 && System.currentTimeMillis() - firstOkAt.get() > 20_000) break
+                    delay(250)
+                }
+                if (synchronized(ok) { ok.isNotEmpty() }) db.upload(mediaId)?.let { releaseUpload(it) }
+                jobs.awaitAll()
+            }
+            // któryś odmówił albo nie odpowiedział — próbujemy kolejnych z listy
+            for (srv in candidates.drop(first.size)) {
+                if (synchronized(ok) { ok.size } >= want) break
+                tryServer(srv)
+            }
+            db.upload(mediaId)?.let { releaseUpload(it) }
+            // dość kopii albo każdy serwer odmówił — więcej nie próbujemy (paczki na przekaźnikach i tak idą)
+            if (ok.size >= want || refused.get() >= servers.size - ok.size) setBlobState(mediaId) { it.put("x", true) }
+            // paczki czekały na serwery: plik jest na 2+ serwerach — paczek nie trzeba; inaczej ruszają
+            setBlobState(mediaId) { st -> if (st.optBoolean("hold")) { st.remove("hold"); if (ok.size >= 2) st.put("skip", true) } }
+            if (db.upload(mediaId)?.done?.optJSONObject("_b")?.optBoolean("skip") != true) kickUploads()
+        } finally {
+            blob.delete()
+            // coś poszło nie tak (wyjątek) — paczki nie mogą czekać w nieskończoność
+            if (db.upload(mediaId)?.done?.optJSONObject("_b")?.optBoolean("hold") == true) setBlobState(mediaId) { it.remove("hold") }
+        }
+    }
+
+    private fun setBlobState(mediaId: String, edit: (JSONObject) -> Unit) = synchronized(planLock) {
+        val u = db.upload(mediaId) ?: return@synchronized
+        val st = u.done.optJSONObject("_b") ?: JSONObject()
+        edit(st)
+        db.setUploadField(mediaId, "_b", st)
+    }
+
+    /** Zaszyfrowany plik dla serwera: paczki po kolei, zaszyfrowane dokładnie jak na przekaźniki. Zwraca jego SHA-256. */
+    private fun writeBlob(u: Db.Upload, src: File, out: File): String {
+        val key = B64.dec(u.key)
+        val ek = encKey(key)
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        RandomAccessFile(src, "r").use { raf ->
+            java.io.BufferedOutputStream(out.outputStream(), 1 shl 16).use { os ->
+                val buf = ByteArray(CHUNK_RAW)
+                for (idx in 0 until u.chunks) {
+                    val len = min(CHUNK_RAW.toLong(), src.length() - idx.toLong() * CHUNK_RAW).toInt().coerceAtLeast(0)
+                    raf.seek(idx.toLong() * CHUNK_RAW); raf.readFully(buf, 0, len)
+                    val enc = Crypto.encrypt(ek, buf.copyOf(len), ivFor(key, idx), "${u.media}:$idx".toByteArray())
+                    md.update(enc); os.write(enc)
+                }
+            }
+        }
+        return md.digest().hex()
+    }
+
+    /** Dopisuje do opisu pliku w kopercie serwery, na których leży (odbiorca 3.5+ pobierze go stamtąd). */
+    private fun attachBlob(payload: JSONObject, u: Db.Upload) {
+        val servers = blobServers(u)
+        val sha = u.done.optJSONObject("_b")?.optString("h")
+        if (servers.isEmpty() || !Blossom.isSha(sha)) return
+        val m = payload.optJSONObject("m")
+        if (m != null && m.optString("id") == u.media) m.put("bl", JSONArray(servers)).put("bh", sha)
+    }
+
+    /**
+     * Czy plik może iść tylko na serwery plików (bez paczek na przekaźniki): każdy odbiorca ma 3.5+
+     * (pobiera z serwerów), są co najmniej 2 serwery i nie ma moich innych urządzeń (mogą mieć starszą wersję).
+     * Paczki i tak pójdą, gdy serwery nie przyjmą pliku albo ktoś poprosi („mreq”), bo serwer mu go nie oddał.
+     */
+    private fun blobOnlyPossible(recipients: List<String>): Boolean =
+        blossomOn && !multiDevice && blossomServers().size >= 2 && recipients.isNotEmpty() &&
+            recipients.all { peerVersion(it) >= BLOSSOM_MIN_VERSION }
+
+    /** Odbiorca nie dostał pliku z serwerów — wysyłamy jednak paczki na przekaźniki. */
+    private fun handleMediaRequest(from: String, p: JSONObject) {
+        val mediaId = p.optString("m")
+        val u = db.upload(mediaId) ?: return
+        if (u.done.optJSONObject("_b")?.optBoolean("skip") != true) return
+        CrashLog.note("Ktoś nie pobrał pliku z serwera — wysyłam go też na przekaźniki")
+        setBlobState(mediaId) { it.remove("skip"); it.remove("hold") }
+        kickUploads()
+    }
+
+    /** Pobieranie z serwera nie wyszło, a na przekaźnikach nic nie ma — prosimy nadawcę o paczki (raz na godzinę). */
+    private fun askForChunks(msgId: String, mediaId: String) {
+        val sender = db.message(msgId)?.sender ?: return
+        if (sender == myPub || !sender.isPubKey()) return
+        val key = "mreq:$mediaId"
+        if (System.currentTimeMillis() - prefs.getLong(key, 0L) < 3600_000L) return
+        prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+        publishEphemeral(JSONObject().put("t", "mreq").put("m", mediaId).put("apv", appVersionCode), listOf(sender), relayCount = 4, ttlSec = 3 * 3600)
+    }
+
     // ================= media: pobieranie paczek =================
 
     /** Nazwa pliku z danych z sieci: bez „/”, „..” i innych znaków spoza bezpiecznego zestawu. */
@@ -4019,6 +4454,10 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
         fun cancel() { job?.cancel(); dir.deleteRecursively() }
 
         private suspend fun run() {
+            // serwer plików: cały plik jednym pobraniem (od 3.5); nie wyszło — paczki z przekaźników jak dotąd
+            if (have.size < d.meta.chunks && blossomOn && !d.meta.blobs.isNullOrEmpty() && d.meta.blobSha != null) {
+                if (fromBlob()) { finish(); return }
+            }
             if (have.size < d.meta.chunks) {
                 // duży plik (np. aktualizacja) ma więcej czasu — paczki i tak zostają w telefonie między próbami
                 val deadline = System.currentTimeMillis() + max(120_000L, d.meta.chunks * 300L)
@@ -4033,13 +4472,58 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 if (have.isEmpty()) gather(connectedRelays(), deadline)
             }
             if (have.size >= d.meta.chunks) finish()
-            else {
+            else if (d.meta.mime == Delta.MIME && d.tries >= 3 && !d.msg.startsWith("pyg:")) {
+                // łatka nie schodzi (np. wygasła na przekaźnikach) — bierzemy cały plik
+                db.removeDownload(d.media); dir.deleteRecursively()
+                db.message(d.msg)?.media?.let { db.addDownload(d.msg, it) }
+            } else {
                 db.bumpDownload(d.media)
+                // plik miał być na serwerach, a nie ma go ani tam, ani na przekaźnikach — nadawca wyśle paczki
+                if (have.isEmpty() && !d.meta.blobs.isNullOrEmpty() && d.msg.isNotEmpty()) askForChunks(d.msg, d.media)
                 val ageDays = (System.currentTimeMillis() - d.created) / 86400_000
                 if (d.tries > 30 && ageDays > 3) {
                     db.removeDownload(d.media); db.updateStatus(d.msg, St.DOWNLOAD_FAILED, false); dir.deleteRecursively()
                 }
             }
+        }
+
+        /**
+         * Pobiera cały zaszyfrowany plik z serwera plików, sprawdza sumę i rozkłada na paczki (odszyfrowane
+         * tak samo jak z przekaźników). Zwraca true, gdy wszystkie paczki są na miejscu.
+         */
+        private fun fromBlob(): Boolean {
+            val sha = d.meta.blobSha ?: return false
+            val blob = File(dir, "blob")
+            for (server in d.meta.blobs.orEmpty()) {
+                try {
+                    var lastPct = -1
+                    val ok = Blossom.download(blobHttp(), server, sha, blob, d.meta.blobSize) { got ->
+                        val pct = (got * 100 / d.meta.blobSize.coerceAtLeast(1)).toInt().coerceIn(0, 99)
+                        if (pct >= lastPct + 3) { lastPct = pct; if (d.msg.isNotEmpty()) db.setProgress(d.msg, pct) }
+                    }
+                    if (!ok) continue
+                    if (blob.length() != d.meta.blobSize) { blob.delete(); continue }
+                    java.io.BufferedInputStream(blob.inputStream(), 1 shl 16).use { ins ->
+                        for (idx in 0 until d.meta.chunks) {
+                            val len = min(CHUNK_RAW.toLong(), d.meta.size - idx.toLong() * CHUNK_RAW).toInt() + 28
+                            val enc = ByteArray(len)
+                            var r = 0
+                            while (r < len) { val n = ins.read(enc, r, len - r); if (n < 0) throw java.io.EOFException(); r += n }
+                            if (idx in have) continue
+                            val plain = Crypto.decrypt(encKey(mediaKey), enc, "${d.media}:$idx".toByteArray())
+                            val f = File(dir, idx.toString())
+                            File(dir, "$idx.tmp").apply { writeBytes(plain); renameTo(f) }
+                            have.add(idx)
+                        }
+                    }
+                    blob.delete()
+                    return have.size >= d.meta.chunks
+                } catch (e: Exception) {
+                    Log.w(TAG, "pobieranie z serwera plików ${server}", e)
+                    blob.delete()
+                }
+            }
+            return false
         }
 
         /** Połączone przekaźniki w internecie w kolejności z ustawień (taka sama u nadawcy → trafiamy od razu). */
@@ -4160,6 +4644,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
 
         private fun finish() {
             if (d.msg.startsWith("pyg:")) { finishPyGame(); return }
+            if (d.meta.mime == Delta.MIME) { finishDelta(); return }
             val isStory = d.msg.startsWith("story:")
             val exists = if (isStory) db.story(d.msg.removePrefix("story:")) != null else db.message(d.msg) != null
             if (!exists) { db.removeDownload(d.media); dir.deleteRecursively(); return }
@@ -4180,6 +4665,32 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
             }
             val owner = db.message(d.msg) ?: run { out.delete(); return }
             db.setPath(d.msg, out.absolutePath, if (owner.mine) St.SENT else St.RECEIVED)
+        }
+
+        /**
+         * Łatka aktualizacji: składamy z niej nowy plik aplikacji (stary = zainstalowany). Gdy cokolwiek się
+         * nie zgadza (suma łatki, wersja, wynik), pobieramy zamiast niej cały plik.
+         */
+        private fun finishDelta() {
+            val owner = db.message(d.msg)
+            val patch = File(tmpDir, safeName(d.media) + ".szd")
+            patch.outputStream().use { os -> for (i in 0 until d.meta.chunks) File(dir, i.toString()).inputStream().use { it.copyTo(os) } }
+            dir.deleteRecursively()
+            db.removeDownload(d.media)
+            val full = owner?.media
+            if (owner == null || full == null) { patch.delete(); return }
+            val out = File(mediaDir, safeName(d.msg) + ".apk")
+            try {
+                if (sha256File(patch) != d.meta.sha) throw Delta.BadPatch("zła suma łatki")
+                val h = Delta.apply(File(ctx.applicationInfo.sourceDir), patch, out, installedSha())
+                if (h.newSha != full.sha) throw Delta.BadPatch("łatka do innego pliku")
+                db.setPath(d.msg, out.absolutePath, St.RECEIVED)
+            } catch (e: Exception) {
+                CrashLog.note("Łatka aktualizacji nie pasuje (${e.message}) — pobieram cały plik")
+                out.delete()
+                db.addDownload(d.msg, full)
+                scope.launch { delay(1000); kickDownloads() }
+            } finally { patch.delete() }
         }
 
         /** Gra w Pythonie od administratora — trafia na listę gier. */

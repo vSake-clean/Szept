@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,9 +56,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +81,15 @@ import pl.szept.nostr.Relay
 
 /** Zmiany w kolejnych wersjach (najnowsza na górze). Każda nowa wersja dopisuje tu swój wpis. */
 val CHANGELOG: List<Pair<String, List<String>>> = listOf(
+    "3.5" to listOf(
+        tr("Aktualizacje różnicowe: kto ma już Szepta 3.5 lub nowszego, przy następnej aktualizacji pobiera tylko zmiany (łatkę) — np. ok. 4 MB zamiast 32 MB. Telefon składa z niej nowy plik i sprawdza jego sumę; gdy coś się nie zgadza, pobiera cały plik."),
+        tr("Serwery plików (Blossom): zdjęcia, filmy, pliki i aktualizacje idą zaszyfrowane w całości na serwer plików Nostr i pobierają się jednym pobraniem — szybciej i pewniej niż paczkami. Gdy wszyscy odbiorcy mają 3.5, paczki na przekaźniki w ogóle nie idą; gdy serwer zawiedzie, plik schodzi z przekaźników jak dotąd."),
+        tr("Tor (przez aplikację Orbot): przekaźniki i serwery plików nie widzą Twojego adresu IP. Rozmowy głosowe i wideo idą wtedy tylko przez serwer TURN. Włączysz w Ustawieniach → Połączenie i bateria."),
+        tr("Rozmowy wideo: obraz w obrazie — gdy wychodzisz z aplikacji, rozmowa zostaje w małym okienku — oraz udostępnianie ekranu (przycisk „Ekran”)."),
+        tr("Naklejki: własne paczki ze zdjęć i GIF-ów (spinacz → Naklejka), wysyłane bez dymka. Naklejkę z rozmowy dodasz do swoich, przytrzymując ją."),
+        tr("Podgląd linków: tytuł, opis i obrazek strony pobiera nadawca i wysyła razem z wiadomością — odbiorca niczego nie pobiera, więc strona nie wie, że dostał link."),
+        tr("Pliki: przycisk „Zapisz w Pobranych” (z prawdziwą nazwą pliku), „Otwórz w…”, lepsze rozpoznawanie typu pliku (PDF, dokumenty, archiwa), plik czasowy znów się otwiera, a dotknięcie zawieszonego pobierania zaczyna je od nowa."),
+    ),
     "3.4.3" to listOf(
         tr("Wysyłka nie wisi już na 100%: gdy odbiorcy mają plik, zapasowa kopia odpuszcza przekaźnik, który każe zwolnić, i wysyłka się kończy."),
         tr("Panel administratora: wysłane aktualizacje są w osobnej części „Wysłane ✓” z numerem wersji, a „W toku” pokazuje tylko to, na co odbiorcy jeszcze czekają."),
@@ -452,6 +464,9 @@ fun ConnectionScreen(nav: Nav) {
                         }
                     }
                 }
+                LinkPreviewSetting()
+                BlossomSettings()
+                TorSettings()
                 Heading(tr("Stałe powiadomienie"))
                 ListItem(
                     headlineContent = { Text(tr("„Szept działa w tle”")) },
@@ -570,4 +585,108 @@ private fun CrashLogSection() {
         }
         Text(log.takeLast(4000), style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
     }
+}
+
+
+/** Serwery plików (Blossom): przełącznik i lista serwerów. */
+@Composable
+private fun BlossomSettings() {
+    val core = App.core
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(core.blossomOn) }
+    var edit by remember { mutableStateOf(false) }
+    var list by remember { mutableStateOf(core.blossomServers()) }
+    Heading(tr("Serwery plików"))
+    ListItem(
+        modifier = Modifier.clickable { on = !on; core.setBlossomOn(on) },
+        headlineContent = { Text(tr("Wysyłaj pliki przez serwery plików")) },
+        supportingContent = {
+            Text(tr("Zdjęcia, filmy, pliki i aktualizacje idą zaszyfrowane w całości na serwer plików Nostr (Blossom) — szybciej i pewniej niż paczkami przez przekaźniki. Serwer widzi tylko zaszyfrowane bajty. Gdy serwer zawiedzie, plik pobiera się z przekaźników jak dotąd."))
+        },
+        trailingContent = { Switch(on, { on = it; core.setBlossomOn(it) }) },
+    )
+    if (on) Text(
+        tr("Serwery: {0}", list.joinToString { it.removePrefix("https://") }) + " · " + tr("zmień"),
+        Modifier.padding(horizontal = 16.dp, vertical = 2.dp).clickable { edit = true },
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+    )
+    if (edit) {
+        var text by remember { mutableStateOf(list.joinToString("\n")) }
+        AlertDialog(
+            onDismissRequest = { edit = false },
+            title = { Text(tr("Serwery plików")) },
+            text = {
+                Column {
+                    Text(tr("Jeden adres w wierszu (https://…). Pusta lista = domyślne."), style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().padding(top = 8.dp), minLines = 3)
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                list = core.setBlossomServers(text.split('\n', ',', ' ').filter { it.isNotBlank() })
+                edit = false
+                toast(ctx, tr("Zapisano"))
+            }) { Text(tr("Zapisz")) } },
+            dismissButton = { TextButton(onClick = { list = core.setBlossomServers(emptyList()); edit = false }) { Text(tr("Domyślne")) } },
+        )
+    }
+}
+
+/** Tor przez Orbot: ukrywa adres IP przed przekaźnikami i serwerami plików. */
+@Composable
+private fun TorSettings() {
+    val core = App.core
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(core.torOn) }
+    var ready by remember { mutableStateOf<Boolean?>(null) }
+    val installed = remember { pl.szept.core.Net.orbotInstalled(ctx) }
+    LaunchedEffect(on) {
+        while (on) {
+            ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { pl.szept.core.Net.torReachable() }
+            kotlinx.coroutines.delay(3000)
+        }
+    }
+    fun set(v: Boolean) {
+        if (v && !installed) {
+            openUrl(ctx, "https://play.google.com/store/apps/details?id=" + pl.szept.core.Net.ORBOT)
+            toast(ctx, tr("Najpierw zainstaluj Orbot (Tor dla Androida)"))
+            return
+        }
+        on = v; core.setTor(v)
+    }
+    Heading(tr("Tor"))
+    ListItem(
+        modifier = Modifier.clickable { set(!on) },
+        headlineContent = { Text(tr("Łącz przez Tor (Orbot)")) },
+        supportingContent = {
+            Text(
+                tr("Przekaźniki i serwery plików nie widzą Twojego adresu IP. Wolniej, a bez działającego Orbota Szept nie połączy się z internetem. Rozmowy głosowe i wideo idą wtedy tylko przez serwer TURN (rozmówca nie pozna Twojego adresu).") +
+                    when {
+                        !on -> ""
+                        ready == true -> "\n" + tr("Tor działa ✓")
+                        ready == false -> "\n" + tr("Orbot nie działa — uruchom go")
+                        else -> ""
+                    },
+            )
+        },
+        trailingContent = { Switch(on, { set(it) }) },
+    )
+    if (on && ready == false) TextButton(onClick = {
+        pl.szept.core.Net.startOrbot(ctx)
+        try { ctx.packageManager.getLaunchIntentForPackage(pl.szept.core.Net.ORBOT)?.let { ctx.startActivity(it) } } catch (_: Exception) {}
+    }, Modifier.padding(horizontal = 8.dp)) { Text(tr("Uruchom Orbot")) }
+}
+
+
+/** Podgląd linków: tytuł i miniatura strony dołączane do wiadomości przez nadawcę. */
+@Composable
+private fun LinkPreviewSetting() {
+    val core = App.core
+    var on by remember { mutableStateOf(core.linkPreviews) }
+    Heading(tr("Podgląd linków"))
+    ListItem(
+        modifier = Modifier.clickable { on = !on; core.linkPreviews = on },
+        headlineContent = { Text(tr("Dołączaj podgląd linków")) },
+        supportingContent = { Text(tr("Gdy wpiszesz link, Szept pobierze tytuł i obrazek strony i wyśle je razem z wiadomością. Odbiorca niczego nie pobiera, więc strona nie wie, że dostał link.")) },
+        trailingContent = { Switch(on, { on = it; core.linkPreviews = it }) },
+    )
 }

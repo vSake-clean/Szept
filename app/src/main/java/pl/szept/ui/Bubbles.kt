@@ -22,8 +22,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Timer
@@ -81,6 +84,7 @@ import pl.szept.core.VoiceRecorder
 import pl.szept.data.Db
 import pl.szept.data.Kind
 import pl.szept.data.Loc
+import pl.szept.data.linkInfo
 import pl.szept.data.Message
 import pl.szept.data.Poll
 import pl.szept.data.Reaction
@@ -139,6 +143,11 @@ fun MessageItem(
     val st = LocalStyle.current
     if (st.spec.flatMessages) {
         FlatMessage(m, avatarName ?: senderName ?: "", first, onClick, onLongPress, replyName, onReplyClick, reactions, votes, highlight, mentionsMe, onReactionsClick, onVote)
+        return
+    }
+    // naklejka: bez dymka, sama w sobie
+    if (m.kind == Kind.IMAGE && m.ex.sticker && m.xmode == XMode.OFF) {
+        StickerMessage(m, senderName, onClick, onLongPress, reactions, onReactionsClick, highlight)
         return
     }
     // serie: mniejsze odstępy w środku serii, większe między seriami (jak w oryginalnych komunikatorach)
@@ -348,7 +357,10 @@ private fun AlbumTile(m: Message, modifier: Modifier) {
 @Composable
 private fun Content(m: Message, votes: List<Vote>, onVote: (List<Int>) -> Unit) {
     when (m.kind) {
-        Kind.TEXT -> if (m.ex.game != null) GameContent(m) else RichText(m.body)
+        Kind.TEXT -> if (m.ex.game != null) GameContent(m) else {
+            RichText(m.body)
+            m.ex.linkInfo?.let { LinkCard(it) }
+        }
         Kind.IMAGE -> { ImageContent(m); Caption(m) }
         Kind.VIDEO -> if (m.ex.round) RoundVideoContent(m) else { VideoContent(m); Caption(m) }
         Kind.VOICE -> VoiceContent(m)
@@ -536,8 +548,32 @@ private fun TransferInfo(m: Message) {
         color = if (m.status == St.FAILED || m.status == St.DOWNLOAD_FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
 }
 
+/** Naklejka w rozmowie: bez dymka, z godziną i reakcjami pod spodem. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun StickerMessage(
+    m: Message, senderName: String?, onClick: () -> Unit, onLongPress: () -> Unit,
+    reactions: List<Reaction>, onReactionsClick: () -> Unit, highlight: Boolean,
+) {
+    Column(
+        Modifier.fillMaxWidth().background(if (highlight) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start,
+    ) {
+        if (senderName != null && !m.mine) Text(senderName, color = avatarColor(m.sender), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        StickerContent(m, Modifier.size(150.dp).combinedClickable(onClick = onClick, onLongClick = onLongPress))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(formatTime(m.ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (m.mine) { Spacer(Modifier.width(4.dp)); StatusIcon(m.status) }
+        }
+        TransferInfo(m)
+        ReactionsRow(reactions, onReactionsClick)
+    }
+}
+
 @Composable
 private fun ImageContent(m: Message) {
+    if (m.ex.sticker && m.xmode == XMode.OFF) { StickerContent(m, Modifier.size(150.dp)); return }
     val meta = m.media
     val bmp = rememberImage(m.path, 720)
     val thumb = remember(meta?.thumb) { meta?.thumb?.let { Images.thumb(it) } }
@@ -614,12 +650,27 @@ private fun VoiceContent(m: Message) {
 @Composable
 private fun FileContent(m: Message) {
     val meta = m.media ?: return
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(min = 180.dp)) {
         Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
-        Column {
+        Column(Modifier.weight(1f, fill = false)) {
             Text(meta.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(formatSize(meta.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                formatSize(meta.size) + if (m.path != null) " · " + tr("dotknij, aby otworzyć") else "",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // zapis w Pobranych jednym dotknięciem (Android 10+ nie potrzebuje do tego zgody; starsze — przez przytrzymanie)
+        if (m.path != null && android.os.Build.VERSION.SDK_INT >= 29 && m.xmode == XMode.OFF) {
+            Spacer(Modifier.width(4.dp))
+            androidx.compose.material3.IconButton(onClick = {
+                scope.launch {
+                    val ok = pl.szept.core.MediaUtil.saveToGallery(ctx, java.io.File(m.path), meta.mime, meta.name)
+                    toast(ctx, if (ok) tr("Zapisano w Pobranych (folder Szept)") else tr("Nie udało się zapisać"))
+                }
+            }) { Icon(Icons.Default.Download, tr("Zapisz w Pobranych"), tint = MaterialTheme.colorScheme.primary) }
         }
     }
 }
@@ -693,4 +744,43 @@ private fun StatusIcon(status: Int) {
             label = "status",
         ) { (i, t) -> Icon(i, null, Modifier.size(16.dp), tint = t) }
     } else Icon(icon, null, Modifier.size(16.dp), tint = tint)
+}
+
+
+/** Podgląd linku w dymku: miniatura, tytuł, opis i strona. Dotknięcie otwiera link. */
+@Composable
+fun LinkCard(lp: pl.szept.core.LinkPreview.Info, modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val img = remember(lp.thumb) { lp.thumb?.let { Images.thumb(it) } }
+    Column(
+        modifier.padding(top = 6.dp).widthIn(max = 260.dp).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clickable { openUrl(ctx, lp.url) },
+    ) {
+        if (img != null) BitmapImage(img, Modifier.fillMaxWidth().aspectRatio((img.width.toFloat() / img.height.coerceAtLeast(1)).coerceIn(1.2f, 2.4f)))
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text((lp.site.ifEmpty { lp.host }), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (lp.title.isNotEmpty()) Text(lp.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (lp.desc.isNotEmpty()) Text(lp.desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Pasek nad polem wiadomości: podgląd linku, który pójdzie z wiadomością (× — bez podglądu). */
+@Composable
+fun LinkPreviewBar(lp: pl.szept.core.LinkPreview.Info, onClose: () -> Unit) {
+    val img = remember(lp.thumb) { lp.thumb?.let { Images.thumb(it) } }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)).padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (img != null) BitmapImage(img, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(lp.title.ifEmpty { lp.host }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(lp.desc.ifEmpty { lp.host }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        androidx.compose.material3.IconButton(onClick = onClose) { Icon(Icons.Default.Close, tr("Bez podglądu")) }
+    }
 }

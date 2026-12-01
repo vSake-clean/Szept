@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="media" path="media/" />
+    <!-- media drugiego profilu (fałszywy PIN) — bez tego jego pliki nie otwierały się w innych aplikacjach -->
+    <files-path name="media_decoy" path="media_decoy/" />
     <cache-path name="cache" path="." />
 </paths>

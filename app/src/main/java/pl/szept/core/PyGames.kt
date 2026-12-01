@@ -191,7 +191,7 @@ object PyGames {
         return File(d, ".ok").isFile && RUNTIME.all { File(d, it.first).length() == it.second }
     }
 
-    private val http by lazy { OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
+    private val http by lazy { Net.builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build() }
 
     /** Pobiera środowisko Pythona (raz, ok. 18 MB). [progress] — pobrane bajty. */
     suspend fun downloadRuntime(c: Context, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {

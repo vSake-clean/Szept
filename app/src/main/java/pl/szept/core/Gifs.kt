@@ -30,7 +30,7 @@ object Gifs {
     private const val API = "https://api.klipy.com/api/v1"
 
     private val http by lazy {
-        OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        Net.builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("szept_gifs", Context.MODE_PRIVATE)

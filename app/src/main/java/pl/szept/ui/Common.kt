@@ -483,23 +483,64 @@ fun versionNewer(a: String, b: String): Boolean {
     return false
 }
 
-fun openFile(ctx: Context, path: String, mime: String) {
-    try {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(fileUri(ctx, File(path)), mime.ifEmpty { "*/*" })
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
-    } catch (e: Exception) { toast(ctx, tr("Brak aplikacji do otwarcia tego pliku")) }
+/**
+ * Kopia pliku z prawdziwą nazwą (np. „umowa.pdf” zamiast „a1b2c3.pdf”) — aplikacja, która go otwiera albo dostaje,
+ * widzi i zapisuje go pod tą nazwą. Kopie leżą w pamięci podręcznej i znikają po dobie.
+ */
+private fun namedCopy(ctx: Context, path: String, name: String?): File {
+    val src = File(path)
+    val want = name?.takeIf { it.isNotBlank() }?.let { pl.szept.core.MediaUtil.safeFileName(it) } ?: return src
+    if (want == src.name) return src
+    val dir = File(ctx.cacheDir, "open").apply { mkdirs() }
+    dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 86400_000L) it.deleteRecursively() }
+    // osobny katalog na każdy plik — dwie różne „umowa.pdf” się nie nadpiszą
+    val out = File(File(dir, src.nameWithoutExtension.take(40)).apply { mkdirs() }, want)
+    if (!(out.exists() && out.length() == src.length())) src.copyTo(out, overwrite = true)
+    return out
 }
 
-fun shareFile(ctx: Context, path: String, mime: String) {
-    try {
-        ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = mime.ifEmpty { "*/*" }
-            putExtra(Intent.EXTRA_STREAM, fileUri(ctx, File(path)))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, tr("Udostępnij / zapisz")))
-    } catch (e: Exception) { toast(ctx, tr("Nie można udostępnić")) }
+/**
+ * Otwiera plik w innej aplikacji. Gdy typ jest nieznany albo żadna aplikacja go nie obsługuje,
+ * pokazuje wybór spośród aplikacji otwierających dowolne pliki (np. menedżer plików).
+ */
+fun openFile(ctx: Context, path: String, mime: String, name: String? = null) {
+    pl.szept.App.work.launch {
+        val f = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (!File(path).exists()) null else try { namedCopy(ctx, path, name) } catch (e: Exception) { File(path) }
+        }
+        if (f == null) { toast(ctx, tr("Pliku nie ma już w telefonie")); return@launch }
+        val uri = try { fileUri(ctx, f) } catch (e: Exception) { toast(ctx, tr("Nie można otworzyć pliku")); return@launch }
+        val type = pl.szept.core.MediaUtil.mimeOf(name ?: f.name, mime)
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, type)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (e: android.content.ActivityNotFoundException) {
+            try {
+                ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, tr("Otwórz w…")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e2: Exception) { toast(ctx, tr("Brak aplikacji do otwarcia tego pliku — przytrzymaj go i wybierz „Zapisz w Pobranych”")) }
+        } catch (e: Exception) { toast(ctx, tr("Brak aplikacji do otwarcia tego pliku — przytrzymaj go i wybierz „Zapisz w Pobranych”")) }
+    }
+}
+
+fun shareFile(ctx: Context, path: String, mime: String, name: String? = null) {
+    pl.szept.App.work.launch {
+        val f = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (!File(path).exists()) null else try { namedCopy(ctx, path, name) } catch (e: Exception) { File(path) }
+        }
+        if (f == null) { toast(ctx, tr("Pliku nie ma już w telefonie")); return@launch }
+        try {
+            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = pl.szept.core.MediaUtil.mimeOf(name ?: f.name, mime).let { if (it == "application/octet-stream") "*/*" else it }
+                putExtra(Intent.EXTRA_STREAM, fileUri(ctx, f))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, tr("Udostępnij / zapisz")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) { toast(ctx, tr("Nie można udostępnić")) }
+    }
 }
 
 /** Udostępnia zainstalowaną aplikację (plik APK) — np. przez Quick Share, Bluetooth, komunikator. */

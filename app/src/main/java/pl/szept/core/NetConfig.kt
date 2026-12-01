@@ -61,7 +61,7 @@ object NetConfig {
         return try { parseIce(JSONArray(json)) } catch (e: Exception) { emptyList() }
     }
 
-    private val http by lazy { OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build() }
+    private val http by lazy { Net.builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build() }
 
     /** Odświeża dane logowania Metered (co kilka godzin). */
     suspend fun refreshMetered(ctx: Context, force: Boolean = false) = withContext(Dispatchers.IO) {

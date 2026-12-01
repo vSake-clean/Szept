@@ -32,7 +32,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.CancelPresentation
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.PresentToAll
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -149,6 +151,45 @@ private fun RoundAction(icon: ImageVector, label: String, bg: Color, onClick: ()
     }
 }
 
+/**
+ * Udostępnianie ekranu: okno zgody systemu, potem usługa rozmowy dostaje typ „ekran” (wymóg Androida 10+),
+ * a dopiero wtedy [start] podmienia obraz z kamery na ekran.
+ */
+@Composable
+private fun rememberScreenShare(start: (android.content.Intent) -> Boolean): () -> Unit {
+    val ctx = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode != android.app.Activity.RESULT_OK || data == null) return@rememberLauncherForActivityResult
+        val svc = CallService.instance
+        if (svc == null || !svc.allowProjection() || !start(data)) toast(ctx, tr("Nie udało się udostępnić ekranu"))
+    }
+    return {
+        try { launcher.launch(ctx.getSystemService(android.media.projection.MediaProjectionManager::class.java).createScreenCaptureIntent()) }
+        catch (e: Exception) { toast(ctx, tr("Ten telefon nie pozwala udostępniać ekranu")) }
+    }
+}
+
+/** Rozmowa w małym okienku (obraz w obrazie): sam obraz rozmówcy albo jego awatar. */
+@Composable
+private fun PipView(track: org.webrtc.VideoTrack?, name: String, pk: String, avatar: String?) {
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        if (track != null) VideoView(track, mirror = false, overlay = false, modifier = Modifier.fillMaxSize())
+        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Avatar(name, pk, 56.dp, image = avatar)
+            Text(name, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
+    }
+}
+
+/** Napis „Udostępniasz ekran” u góry rozmowy. */
+@Composable
+private fun SharingChip(modifier: Modifier = Modifier) {
+    Surface(color = Color(0xFFE53935).copy(alpha = 0.9f), shape = RoundedCornerShape(16.dp), modifier = modifier) {
+        Text(tr("🖥 Udostępniasz ekran"), color = Color.White, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+    }
+}
+
 private val Red = Color(0xFFE53935)
 private val Green = Color(0xFF2E7D32)
 private val Dim = Color.White.copy(alpha = 0.18f)
@@ -206,6 +247,12 @@ fun CallScreen(act: MainActivity, call: CallManager.Call) {
         Phase.ENDED -> call.endReason
     }
     val showRemote = call.video && remote != null && call.phase == Phase.CONNECTED
+    val sharing by (engine?.sharing ?: MutableStateFlow(false)).collectAsState()
+    val shareScreen = rememberScreenShare { data -> engine?.startScreenShare(data) == true }
+    // rozmowa wideo: wyjście z aplikacji zmniejsza ją do okienka (obraz w obrazie)
+    val pipOk = call.video && call.phase == Phase.CONNECTED
+    DisposableEffect(pipOk) { act.setPipWanted(pipOk); onDispose { act.setPipWanted(false) } }
+    if (act.inPip) { PipView(remote?.takeIf { showRemote }, name, call.peer, avatar); return }
     Surface(color = Color(0xFF0E1216), modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             remote?.let { if (showRemote) VideoView(it, mirror = false, overlay = false, modifier = Modifier.fillMaxSize()) }
@@ -225,8 +272,9 @@ fun CallScreen(act: MainActivity, call: CallManager.Call) {
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
+            if (sharing) SharingChip(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp))
             val local = engine?.localVideo
-            if (call.video && local != null && call.camOn && call.phase != Phase.ENDED && call.phase != Phase.RINGING) {
+            if (call.video && local != null && call.camOn && !sharing && call.phase != Phase.ENDED && call.phase != Phase.RINGING) {
                 VideoView(local, mirror = front, overlay = true,
                     modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).size(108.dp, 160.dp).clip(RoundedCornerShape(12.dp)))
             }
@@ -253,7 +301,11 @@ fun CallScreen(act: MainActivity, call: CallManager.Call) {
                             if (call.video) {
                                 RoundAction(if (call.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, tr("Kamera"),
                                     if (call.camOn) Dim else On, { core.calls.setCamera(!call.camOn) })
-                                RoundAction(Icons.Default.Cameraswitch, tr("Obróć"), Dim, { core.calls.switchCamera() })
+                                RoundAction(Icons.Default.Cameraswitch, tr("Obróć"), Dim, { core.calls.switchCamera() }, 56)
+                                if (call.phase == Phase.CONNECTED) RoundAction(
+                                    if (sharing) Icons.Default.CancelPresentation else Icons.Default.PresentToAll, tr("Ekran"),
+                                    if (sharing) On else Dim, { if (sharing) engine?.stopScreenShare() else shareScreen() }, 56,
+                                )
                             }
                         }
                         Spacer(Modifier.height(20.dp))
@@ -438,6 +490,8 @@ fun GroupCallScreen(act: MainActivity, call: pl.szept.call.GroupCallManager.Grou
     var addDialog by remember { mutableStateOf(false) }
     val session = gc.currentSession() as? pl.szept.call.WebRtcSession
     val front by (session?.frontCamera ?: MutableStateFlow(true)).collectAsState()
+    val sharing by (session?.sharing ?: MutableStateFlow(false)).collectAsState()
+    val shareScreen = rememberScreenShare { data -> session?.startScreenShare(data) == true }
     val connected = call.connected
     if (connected > 0 && talkSince == 0L) talkSince = System.currentTimeMillis()
 
@@ -490,6 +544,13 @@ fun GroupCallScreen(act: MainActivity, call: pl.szept.call.GroupCallManager.Grou
         GPhase.ENDED -> call.endReason
     }
 
+    val pipOk = call.video && call.phase == GPhase.ACTIVE && connected > 0
+    DisposableEffect(pipOk) { act.setPipWanted(pipOk); onDispose { act.setPipWanted(false) } }
+    if (act.inPip) {
+        PipView(singleTrack, if (single != null) core.db.nameOf(single.pk) else title, single?.pk ?: call.gid,
+            single?.pk?.let { core.db.contact(it)?.avatar?.ifBlank { null } })
+        return
+    }
     Box(Modifier.fillMaxSize().background(Color(0xFF0B0E11)).background(bg)) {
         // rozmowa wideo w dwie osoby: obraz rozmówcy na cały ekran, mój w rogu
         val fullVideo = call.phase == GPhase.ACTIVE && call.video && single != null && singleTrack != null && single.phase == pl.szept.call.GroupCallManager.PeerPhase.CONNECTED
@@ -537,7 +598,8 @@ fun GroupCallScreen(act: MainActivity, call: pl.szept.call.GroupCallManager.Grou
                     }
                     call.phase == GPhase.ACTIVE && fullVideo -> {
                         val local = session?.localVideo
-                        if (local != null && call.camOn) VideoView(local, mirror = front, overlay = true,
+                        if (sharing) SharingChip(Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+                        if (local != null && call.camOn && !sharing) VideoView(local, mirror = front, overlay = true,
                             modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(104.dp, 156.dp).clip(RoundedCornerShape(14.dp)))
                     }
                     call.phase == GPhase.ACTIVE && call.video -> {
@@ -598,6 +660,10 @@ fun GroupCallScreen(act: MainActivity, call: pl.szept.call.GroupCallManager.Grou
                                     RoundAction(if (call.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, tr("Kamera"),
                                         if (call.camOn) Dim else On, { gc.setCamera(!call.camOn) }, 54)
                                     RoundAction(Icons.Default.Cameraswitch, tr("Obróć"), Dim, { gc.switchCamera() }, 54)
+                                    if (connected > 0) RoundAction(
+                                        if (sharing) Icons.Default.CancelPresentation else Icons.Default.PresentToAll, tr("Ekran"),
+                                        if (sharing) On else Dim, { if (sharing) session?.stopScreenShare() else shareScreen() }, 54,
+                                    )
                                 } else RoundAction(Icons.Default.PersonAdd, tr("Dodaj"), Dim, { addDialog = true }, 54)
                             }
                         }

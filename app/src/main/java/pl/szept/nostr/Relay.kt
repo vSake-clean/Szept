@@ -240,7 +240,7 @@ class Relay(
     }
 
     companion object {
-        fun httpClient(): OkHttpClient = OkHttpClient.Builder()
+        fun httpClient(): OkHttpClient = pl.szept.core.Net.builder()
             .pingInterval(60, TimeUnit.SECONDS)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)

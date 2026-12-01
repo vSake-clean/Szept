@@ -41,6 +41,9 @@ class WebRtcEngine private constructor(
 
     companion object {
         private const val TAG = "Szept"
+        private const val CAM_W = 960
+        private const val CAM_H = 540
+        private const val CAM_FPS = 24
         private var pcf: PeerConnectionFactory? = null
         val egl: EglBase by lazy { EglBase.create() }
         @Volatile private var libState = 0
@@ -144,6 +147,8 @@ class WebRtcEngine private constructor(
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+            // tryb Tor: rozmowa tylko przez serwer TURN — rozmówca nie pozna adresu IP (dźwięku i obrazu Tor nie przeniesie)
+            if (pl.szept.core.Net.tor && ice.any { it.url.startsWith("turn") }) iceTransportsType = PeerConnection.IceTransportsType.RELAY
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
         }
         f.createPeerConnection(cfg, observer) ?: throw IllegalStateException("WebRTC: brak połączenia")
@@ -163,7 +168,7 @@ class WebRtcEngine private constructor(
         val helper = SurfaceTextureHelper.create("szept-cam", egl.eglBaseContext)
         val src = f.createVideoSource(false)
         cap.initialize(helper, ctx, src.capturerObserver)
-        cap.startCapture(960, 540, 24)
+        cap.startCapture(CAM_W, CAM_H, CAM_FPS)
         val track = f.createVideoTrack("v0", src)
         pc.addTrack(track, listOf("s0"))
         capturer = cap; texHelper = helper; videoSource = src; localVideo = track
@@ -218,9 +223,45 @@ class WebRtcEngine private constructor(
     override fun setMuted(muted: Boolean) { audioTrack.setEnabled(!muted) }
 
     override fun setVideoEnabled(on: Boolean) {
+        camWanted = on
+        if (sharing.value) return   // ekran idzie dalej; kamera wróci (albo nie) po zakończeniu udostępniania
         localVideo?.setEnabled(on)
-        try { if (on) capturer?.startCapture(960, 540, 24) else capturer?.stopCapture() } catch (e: Exception) { Log.w(TAG, "kamera", e) }
+        try { if (on) capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) else capturer?.stopCapture() } catch (e: Exception) { Log.w(TAG, "kamera", e) }
     }
+
+    // ---------- udostępnianie ekranu (od 3.5) ----------
+
+    /** Czy zamiast kamery idzie obraz ekranu. */
+    val sharing = MutableStateFlow(false)
+    private var screen: ScreenShare? = null
+    @Volatile private var camWanted = true
+
+    /** Zaczyna wysyłać ekran zamiast obrazu z kamery ([data] — zgoda z okna systemowego). */
+    fun startScreenShare(data: android.content.Intent): Boolean {
+        val src = videoSource ?: return false
+        if (sharing.value) return true
+        runCatching { capturer?.stopCapture() }
+        val s = ScreenShare(ctx, src.capturerObserver)
+        if (!s.start(data) { stopScreenShare() }) {
+            if (camWanted) runCatching { capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) }
+            return false
+        }
+        screen = s
+        localVideo?.setEnabled(true)
+        sharing.value = true
+        return true
+    }
+
+    /** Wraca do kamery (albo do wyłączonego obrazu, jeśli kamera była wyłączona). */
+    fun stopScreenShare() {
+        val s = screen ?: return
+        screen = null
+        s.stop()
+        sharing.value = false
+        localVideo?.setEnabled(camWanted)
+        if (camWanted) runCatching { capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) }
+    }
+
 
     override fun switchCamera() {
         capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
@@ -232,6 +273,7 @@ class WebRtcEngine private constructor(
     override fun close() {
         if (closed) return
         closed = true
+        runCatching { screen?.stop() }
         scope.launch {
             runCatching { capturer?.stopCapture() }
             runCatching { pc.close() }

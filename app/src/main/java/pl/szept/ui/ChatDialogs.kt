@@ -1,5 +1,6 @@
 package pl.szept.ui
 
+import kotlinx.coroutines.launch
 import pl.szept.tr
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -184,8 +185,20 @@ fun MessageActionsDialog(
                     DialogItem(if (m.body.isBlank()) tr("📝 Zamień na tekst (w telefonie)") else tr("📝 Zamień na tekst ponownie")) { onTranscribe() }
                 }
                 if (onSaveGif != null) DialogItem(tr("Zapisz w moich GIF-ach")) { onSaveGif() }
-                if ((m.kind == Kind.IMAGE || m.kind == Kind.VIDEO) && m.path != null && !ephemeral) DialogItem(tr("Zapisz w galerii")) { onSave() }
-                if (m.path != null && !ephemeral) DialogItem(tr("Udostępnij")) { shareFile(ctx, m.path, m.media?.mime ?: ""); onDismiss() }
+                if ((m.kind == Kind.IMAGE || m.kind == Kind.VIDEO) && m.path != null && !ephemeral && !m.ex.sticker) DialogItem(tr("Zapisz w galerii")) { onSave() }
+                if (m.kind == Kind.IMAGE && m.path != null && !ephemeral) DialogItem(if (m.ex.sticker) tr("Dodaj do moich naklejek") else tr("Zrób z tego naklejkę")) {
+                    val path = m.path
+                    onDismiss()
+                    pl.szept.App.work.launch {
+                        try {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { pl.szept.core.Stickers.add(ctx, "moje", java.io.File(path)) }
+                            toast(ctx, tr("Dodano do „Moje naklejki”"))
+                        } catch (e: Exception) { toast(ctx, sendError(e)) }
+                    }
+                }
+                if ((m.kind == Kind.FILE || m.kind == Kind.VOICE || m.kind == Kind.UPDATE) && m.path != null && !ephemeral) DialogItem(tr("Zapisz w Pobranych")) { onSave() }
+                if (m.kind == Kind.FILE && m.path != null && !ephemeral) DialogItem(tr("Otwórz w…")) { openFile(ctx, m.path, m.media?.mime ?: "", m.media?.name); onDismiss() }
+                if (m.path != null && !ephemeral) DialogItem(tr("Udostępnij")) { shareFile(ctx, m.path, m.media?.mime ?: "", m.media?.name); onDismiss() }
                 if (m.mine && group != null && m.kind != Kind.SYSTEM) DialogItem(tr("Informacje (kto przeczytał)")) { onInfo() }
                 if (m.mine && m.status == St.FAILED) DialogItem(tr("Ponów wysyłanie")) { core.retry(m.id); onDismiss() }
                 HorizontalDivider()

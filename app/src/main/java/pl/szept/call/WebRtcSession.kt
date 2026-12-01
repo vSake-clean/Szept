@@ -70,6 +70,9 @@ class WebRtcSession private constructor(private val ctx: Context, private val vi
     var localVideo: VideoTrack? = null
         private set
     val frontCamera = MutableStateFlow(true)
+    private val CAM_W = 640
+    private val CAM_H = 360
+    private val CAM_FPS = 20
 
     init { if (video) startCamera() }
 
@@ -83,7 +86,7 @@ class WebRtcSession private constructor(private val ctx: Context, private val vi
             val src = f.createVideoSource(false)
             cap.initialize(helper, ctx, src.capturerObserver)
             // kilka odbiorców naraz — mniejsza rozdzielczość
-            cap.startCapture(640, 360, 20)
+            cap.startCapture(CAM_W, CAM_H, CAM_FPS)
             capturer = cap; texHelper = helper; videoSource = src
             localVideo = f.createVideoTrack("v0", src)
         } catch (e: Exception) { Log.w("Szept", "kamera (grupa)", e) }
@@ -94,9 +97,45 @@ class WebRtcSession private constructor(private val ctx: Context, private val vi
     override fun setMuted(muted: Boolean) { audioTrack.setEnabled(!muted) }
 
     override fun setVideoEnabled(on: Boolean) {
+        camWanted = on
+        if (sharing.value) return
         localVideo?.setEnabled(on)
-        try { if (on) capturer?.startCapture(640, 360, 20) else capturer?.stopCapture() } catch (e: Exception) { Log.w("Szept", "kamera", e) }
+        try { if (on) capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) else capturer?.stopCapture() } catch (e: Exception) { Log.w("Szept", "kamera", e) }
     }
+
+    // ---------- udostępnianie ekranu (od 3.5) ----------
+
+    /** Czy zamiast kamery idzie obraz ekranu. */
+    val sharing = MutableStateFlow(false)
+    private var screen: ScreenShare? = null
+    @Volatile private var camWanted = true
+
+    /** Zaczyna wysyłać ekran zamiast obrazu z kamery ([data] — zgoda z okna systemowego). */
+    fun startScreenShare(data: android.content.Intent): Boolean {
+        val src = videoSource ?: return false
+        if (sharing.value) return true
+        runCatching { capturer?.stopCapture() }
+        val s = ScreenShare(ctx, src.capturerObserver)
+        if (!s.start(data) { stopScreenShare() }) {
+            if (camWanted) runCatching { capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) }
+            return false
+        }
+        screen = s
+        localVideo?.setEnabled(true)
+        sharing.value = true
+        return true
+    }
+
+    /** Wraca do kamery (albo do wyłączonego obrazu, jeśli kamera była wyłączona). */
+    fun stopScreenShare() {
+        val s = screen ?: return
+        screen = null
+        s.stop()
+        sharing.value = false
+        localVideo?.setEnabled(camWanted)
+        if (camWanted) runCatching { capturer?.startCapture(CAM_W, CAM_H, CAM_FPS) }
+    }
+
 
     override fun switchCamera() {
         capturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
@@ -108,6 +147,7 @@ class WebRtcSession private constructor(private val ctx: Context, private val vi
     override fun close() {
         if (closed) return
         closed = true
+        runCatching { screen?.stop() }
         peers.forEach { it.close() }
         scope.launch {
             delay(300)   // połączenia najpierw, źródła potem
@@ -179,6 +219,8 @@ class WebRtcSession private constructor(private val ctx: Context, private val vi
                 bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
                 rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+                // tryb Tor: rozmowa tylko przez serwer TURN — rozmówca nie pozna adresu IP (dźwięku i obrazu Tor nie przeniesie)
+                if (pl.szept.core.Net.tor && ice.any { it.url.startsWith("turn") }) iceTransportsType = PeerConnection.IceTransportsType.RELAY
                 tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
             }
             (f.createPeerConnection(cfg, observer) ?: throw IllegalStateException("WebRTC: brak połączenia")).also { p ->
