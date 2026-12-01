@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Lock
@@ -312,6 +313,19 @@ fun HomeScreen(nav: Nav) {
     val update by rememberDb { App.core.db.latestUpdate() }
     val revealed by App.core.hiddenRevealed.collectAsState()
     var chatMenu by remember { mutableStateOf<Chat?>(null) }
+    var foldersFor by remember { mutableStateOf<Chat?>(null) }
+    var manageFolders by remember { mutableStateOf(false) }
+    var newFolder by remember { mutableStateOf(false) }
+    var editFolder by remember { mutableStateOf<pl.szept.core.ChatFolders.Folder?>(null) }
+    // folder/filtr nad listą (pamiętany do zamknięcia aplikacji)
+    var folderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(pl.szept.core.ChatFolders.ALL) }
+    val folders by App.core.chatFolders.folders.collectAsState()
+    val folderBar by App.core.chatFolders.barOn.collectAsState()
+    // folder usunięty albo pasek wyłączony — wracamy do „Wszystkie” (sprawdzane po zmianie folderów, nie w trakcie rysowania)
+    LaunchedEffect(folders, folderBar) {
+        val key = folderKey
+        if (!folderBar || (key.startsWith("f") && App.core.chatFolders.folders.value.none { it.id == key })) folderKey = pl.szept.core.ChatFolders.ALL
+    }
     val states by App.core.relayStates.collectAsState()
     val connected = states.values.count { it == Relay.State.CONNECTED }
     var menu by remember { mutableStateOf(false) }
@@ -367,6 +381,7 @@ fun HomeScreen(nav: Nav) {
                     DropdownMenuItem({ Text(tr("Nowa grupa")) }, { menu = false; nav.go(Screen.NewGroup) }, leadingIcon = { Icon(Icons.Default.GroupAdd, null) })
                     DropdownMenuItem({ Text(tr("Wiadomość do wielu")) }, { menu = false; nav.go(Screen.Broadcast) }, leadingIcon = { Icon(Icons.Default.Campaign, null) })
                     DropdownMenuItem({ Text(tr("Archiwum")) }, { menu = false; nav.go(Screen.Archive) }, leadingIcon = { Icon(Icons.Default.Archive, null) })
+                    DropdownMenuItem({ Text(tr("Foldery rozmów")) }, { menu = false; manageFolders = true }, leadingIcon = { Icon(Icons.Default.Folder, null) })
                     DropdownMenuItem({ Text("Gry") }, { menu = false; nav.go(Screen.Games) }, leadingIcon = { Icon(Icons.Default.SportsEsports, null) })
                     DropdownMenuItem({ Text(tr("Styl i animacje")) }, { menu = false; nav.go(Screen.Styles) }, leadingIcon = { Icon(Icons.Default.Palette, null) })
                     DropdownMenuItem({ Text(tr("Dołącz do grupy (link)")) }, { menu = false; nav.go(Screen.AddContact()) }, leadingIcon = { Icon(Icons.Default.Link, null) })
@@ -398,13 +413,26 @@ fun HomeScreen(nav: Nav) {
                 if (revealed) item {
                     Banner(tr("Widzisz ukryte czaty 🔒. Znikną z listy po wyjściu z aplikacji."), tr("Schowaj")) { App.core.hiddenRevealed.value = false }
                 }
-                if (archived.isNotEmpty()) item { ArchiveEntry(archived) { nav.go(Screen.Archive) } }
+                // pasek folderów: Wszystkie, Nieprzeczytane, Prywatne, Grupy i własne foldery
+                if (folderBar && visible.isNotEmpty()) item(key = "foldery") {
+                    FolderBar(visible, folderKey, onSelect = { folderKey = it }, onCreate = { newFolder = true }, onEdit = { editFolder = it })
+                }
+                val shown = pl.szept.core.ChatFolders.filter(visible, folderKey, folders)
+                if (archived.isNotEmpty() && folderKey == pl.szept.core.ChatFolders.ALL) item { ArchiveEntry(archived) { nav.go(Screen.Archive) } }
                 if (visible.isEmpty() && archived.isEmpty()) item { EmptyHome(nav) }
-                itemsIndexed(visible, key = { _, it -> it.id }) { i, c ->
+                if (shown.isEmpty() && visible.isNotEmpty()) item(key = "pusty_folder") {
+                    val custom = folders.firstOrNull { it.id == folderKey }
+                    Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (folderKey == pl.szept.core.ChatFolders.UNREAD) tr("Wszystko przeczytane ✓") else tr("Pusto w tym folderze"),
+                            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (custom != null) TextButton(onClick = { manageFolders = true }) { Text(tr("Dodaj rozmowy")) }
+                    }
+                }
+                itemsIndexed(shown, key = { _, it -> it.id }) { i, c ->
                     val pos = when {
-                        visible.size == 1 -> 0
+                        shown.size == 1 -> 0
                         i == 0 -> 1
-                        i == visible.size - 1 -> 3
+                        i == shown.size - 1 -> 3
                         else -> 2
                     }
                     ChatRow(
@@ -435,7 +463,11 @@ fun HomeScreen(nav: Nav) {
     } else Scaffold(topBar = topBar, floatingActionButton = { HomeFab { nav.go(Screen.NewChat) } }) { pad ->
         list(Modifier.padding(pad).fillMaxSize(), PaddingValues(bottom = if (st.spec.id == "classic") 0.dp else if (st.spec.fab == FabStyle.NONE) 8.dp else 88.dp))
     }
-    chatMenu?.let { c -> ChatMenuDialog(c, nav) { chatMenu = null } }
+    chatMenu?.let { c -> ChatMenuDialog(c, nav, onFolders = { chatMenu = null; foldersFor = c }) { chatMenu = null } }
+    foldersFor?.let { c -> ChatFoldersDialog(c) { foldersFor = null } }
+    if (manageFolders) FoldersManageDialog { manageFolders = false }
+    if (newFolder) FolderEditDialog(null, emptySet(), onDismiss = { newFolder = false }) { id -> if (id != null) folderKey = id }
+    editFolder?.let { f -> FolderEditDialog(f, f.chats, onDismiss = { editFolder = null }) { id -> if (id == null && folderKey == f.id) folderKey = pl.szept.core.ChatFolders.ALL } }
 }
 
 @Composable
@@ -456,7 +488,7 @@ private fun ArchiveEntry(archived: List<Chat>, onClick: () -> Unit) {
 
 /** Menu po przytrzymaniu rozmowy na liście. */
 @Composable
-fun ChatMenuDialog(c: Chat, nav: Nav, onDismiss: () -> Unit) {
+fun ChatMenuDialog(c: Chat, nav: Nav, onFolders: (() -> Unit)? = null, onDismiss: () -> Unit) {
     val core = App.core
     var confirmDelete by remember { mutableStateOf(false) }
     var needPin by remember { mutableStateOf(false) }
@@ -492,6 +524,7 @@ fun ChatMenuDialog(c: Chat, nav: Nav, onDismiss: () -> Unit) {
                 item(if (c.pinned > 0) tr("📌 Odepnij") else tr("📌 Przypnij na górze")) { core.setChatPinned(c.id, c.pinned == 0L); onDismiss() }
                 item(if (c.archived) tr("Przywróć z archiwum") else tr("Archiwizuj")) { core.setArchived(c.id, !c.archived); onDismiss() }
                 item(if (c.muted) tr("Włącz powiadomienia") else tr("Wycisz")) { core.setMuted(c.id, !c.muted); onDismiss() }
+                if (onFolders != null) item(tr("📁 Foldery…")) { onFolders() }
                 if (c.unread > 0) item(tr("Oznacz jako przeczytane")) { core.markChatRead(c.id); onDismiss() }
                 item(if (c.hidden) tr("Pokazuj normalnie (odkryj)") else tr("🔒 Ukryj czat")) {
                     if (!c.hidden && !core.hasHiddenPin) needPin = true else { core.setHidden(c.id, !c.hidden); onDismiss() }

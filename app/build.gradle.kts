@@ -50,8 +50,8 @@ android {
         applicationId = "pl.szept.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 34
-        versionName = "3.5"
+        versionCode = 35
+        versionName = "3.5.1"
         // tylko procesory ARM (telefony) — biblioteki dla x86 to ok. 18 MB, których telefony nie używają;
         // mniejszy plik = szybsza i pewniejsza aktualizacja przez przekaźniki
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
@@ -137,6 +137,12 @@ android {
                 it.systemProperty("robolectric.dependency.repo.id", "gcs-central")
                 // zrzuty z prawdziwym renderowaniem (rozmycie, shadery szkła): -Dszept.hwrender=hardware
                 System.getProperty("szept.hwrender")?.let { v -> it.systemProperty("robolectric.pixelCopyRenderMode", v) }
+                // Każda klasa testów w osobnym procesie (dwa naraz). W jednym długim procesie Robolectric czyści kolejkę
+                // głównego wątku między testami — gdy Compose miał w niej zaplanowane rozesłanie zmian, wszystkie
+                // kolejne testy ekranów wisiały („Compose did not get idle”).
+                it.forkEvery = 1
+                it.maxParallelForks = 2
+                it.maxHeapSize = "1g"
                 it.testLogging { showStandardStreams = true; events("passed", "failed", "skipped") }
             }
         }

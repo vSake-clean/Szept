@@ -27,6 +27,9 @@ Z właścicielem rozmawiaj po polsku, prosto i krótko. Pytaj przed rzeczami nie
 3. Wydanie: `./gradlew assembleRelease` → `app/build/outputs/apk/release/Szept-<wersja>.apk`.
 4. Testy (Robolectric): `./gradlew testDebugUnitTest`; z prawdziwymi przekaźnikami: `-Dszept.network=1`.
    `SafetyTest.builtInTurnServers` wymaga `secrets.properties`.
+   Każda klasa testów idzie w osobnym procesie, dwa naraz (`forkEvery = 1`, `maxParallelForks = 2` w `app/build.gradle.kts`).
+   W jednym wspólnym procesie od pewnego momentu wszystkie testy ekranów na sdk 34 wisiały („Compose did not get idle”):
+   Robolectric czyści kolejkę głównego wątku między testami i gubi zaplanowane rozesłanie zmian Compose. Nie cofaj tego.
 
 ## Rozsyłanie aktualizacji
 - APK musi zmieścić się w limitach przekaźników: dziś ok. 33 MB = ok. 750 paczek po 44 000 B (tylko ARM, bez x86).
@@ -69,6 +72,9 @@ Z właścicielem rozmawiaj po polsku, prosto i krótko. Pytaj przed rzeczami nie
 - `core/Delta.kt` — łatki aktualizacji; `core/Blossom.kt` — serwery plików; `core/Net.kt` — wspólny klient HTTP i Tor (Orbot, SOCKS 9050,
   sieć lokalna zawsze bezpośrednio; każdy nowy klient HTTP przez `Net.builder()`).
 - `core/LinkPreview.kt` — podgląd linków (pobiera nadawca, `lp` w Extra); `core/Stickers.kt` + `ui/StickerScreens.kt` — naklejki (`stk` w Extra).
+- `core/ChatFolders.kt` + `ui/FolderScreens.kt` — foldery rozmów (od 3.5.1): pasek nad listą (Wszystkie, Nieprzeczytane, Prywatne,
+  Grupy + własne), zapis w prefs konta („folders”, trafia do kopii zapasowej). Okna z polami tekstowymi i listą rób jako
+  `Dialog` + `Surface` o stałej szerokości — `StyleAlertDialog` (AlertDialog) z taką zawartością mierzył się w kółko (OOM w testach).
 - `crypto/Crypto.kt` — secp256k1 (Schnorr BIP-340), ECDH → HKDF-SHA256 → AES-256-GCM.
 - `nostr/` — przekaźniki i zdarzenia. Koperta: kind 1059, w środku kind 14; paczki mediów: kind 4334 po 44 000 B; wygasanie 21 dni.
 - `lan/` — własny przekaźnik (port 4869) i wykrywanie w Wi-Fi (NSD).

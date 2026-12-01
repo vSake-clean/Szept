@@ -2654,6 +2654,7 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
                 m.media?.let { downloads.remove(it.id)?.cancel() }
             }
             notifier?.cancel(chatId)
+            chatFolders.setChatFolders(chatId, emptySet())
         }
         refreshLive()
     }
@@ -3138,6 +3139,9 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
     }
 
     // ================= czaty: przypinanie, archiwum, ukryte, szkice =================
+
+    /** Foldery rozmów (pasek nad listą rozmów, od 3.5.1). */
+    val chatFolders: ChatFolders by lazy { ChatFolders(prefs) }
 
     fun setChatPinned(chatId: String, on: Boolean) = db.setChatPinned(chatId, on)
     fun setArchived(chatId: String, on: Boolean) = db.setArchived(chatId, on)
@@ -4215,7 +4219,8 @@ class Core(val ctx: Context, val profile: String = "main") : Relay.Listener, Lan
 
     /** Czy dołączać podgląd linków do wysyłanych wiadomości (pobiera go nadawca). */
     var linkPreviews: Boolean
-        get() = prefs.getBoolean("link_prev", true)
+        // testy (Robolectric) nie łączą się ze stronami, chyba że test sam włączy podgląd
+        get() = prefs.getBoolean("link_prev", android.os.Build.FINGERPRINT != "robolectric")
         set(v) { prefs.edit().putBoolean("link_prev", v).apply() }
 
     /** Podgląd strony dla wiadomości (null, gdy wyłączony albo strona go nie daje). */

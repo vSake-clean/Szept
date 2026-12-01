@@ -18,6 +18,9 @@
 Every version has its number in the file name (`Szept-1.9.apk`, then `Szept-2.2.apk`…). The installed version is shown in Settings → “About” and on the welcome screen. You install a newer version the same way, by opening the file on the phone. It installs “over” the old version and keeps your account, contacts, groups and messages.
 
 ## Features
+### New in 3.5.1
+- **Chat folders**: All, Unread, Private and Groups filters plus your own folders (e.g. Family, Work) above the list, with unread counts; “+” creates a folder, pressing and holding a chat adds it to a folder.
+
 ### New in 3.5
 - **Delta updates**: from 3.5 on, updates download as a patch — about 4 MB instead of 32 MB. The phone rebuilds the new file itself and checks its hash; if anything doesn't match, it downloads the whole file.
 - **File servers (Blossom)**: photos, videos, files and updates go encrypted as a whole to a Nostr file server and download in one go — faster and more reliable. If the server fails, the file comes from the relays as before.

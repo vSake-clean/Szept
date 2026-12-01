@@ -81,6 +81,9 @@ import pl.szept.nostr.Relay
 
 /** Zmiany w kolejnych wersjach (najnowsza na górze). Każda nowa wersja dopisuje tu swój wpis. */
 val CHANGELOG: List<Pair<String, List<String>>> = listOf(
+    "3.5.1" to listOf(
+        tr("Foldery rozmów: nad listą są filtry Wszystkie, Nieprzeczytane, Prywatne i Grupy oraz Twoje foldery (np. Rodzina, Praca) z liczbą nieprzeczytanych. Nowy folder tworzysz przyciskiem „+”, rozmowę dodajesz, przytrzymując ją na liście, a pasek wyłączysz w menu → Foldery rozmów."),
+    ),
     "3.5" to listOf(
         tr("Aktualizacje różnicowe: kto ma już Szepta 3.5 lub nowszego, przy następnej aktualizacji pobiera tylko zmiany (łatkę) — np. ok. 4 MB zamiast 32 MB. Telefon składa z niej nowy plik i sprawdza jego sumę; gdy coś się nie zgadza, pobiera cały plik."),
         tr("Serwery plików (Blossom): zdjęcia, filmy, pliki i aktualizacje idą zaszyfrowane w całości na serwer plików Nostr i pobierają się jednym pobraniem — szybciej i pewniej niż paczkami. Gdy wszyscy odbiorcy mają 3.5, paczki na przekaźniki w ogóle nie idą; gdy serwer zawiedzie, plik schodzi z przekaźników jak dotąd."),
